@@ -882,11 +882,21 @@ async function executeToolCallsAndContinue(
                 toolResult = await simpleTools.executeSimpleTool(toolCall.function.name, toolArgs, { shellInfo, cwd });
             }
 
+            // view_image: strip the raw base64 from the tool result text (the model
+            // can't decode it as text tokens). The actual image is pushed as a
+            // synthetic user-role message below — same pattern as browser screenshots.
+            let toolResultForModel = toolResult;
+            if (toolCall.function.name === 'view_image' && toolResult && toolResult._image_base64) {
+                toolResultForModel = { ...toolResult };
+                delete toolResultForModel._image_base64;
+                delete toolResultForModel._image_mime;
+            }
+
             const toolMessage = {
                 role: "tool",
                 tool_call_id: toolCall.id,
                 tool_name: toolCall.function.name,
-                content: JSON.stringify(toolResult)
+                content: JSON.stringify(toolResultForModel)
             };
             messages.push(toolMessage);
 
@@ -894,6 +904,29 @@ async function executeToolCallsAndContinue(
             if (chatId) {
                 await saveMessage(chatId, toolMessage, turnInfo);
                 log(`[CHAT-SAVE] Saved tool response for ${toolCall.function.name}`);
+            }
+
+            // view_image: push the image as a synthetic user-role message so both
+            // the model (via adapters) and the UI (via chatRenderer) see it inline.
+            if (toolCall.function.name === 'view_image' && toolResult && toolResult._image_base64) {
+                const imageMessage = {
+                    role: "user",
+                    content: [
+                        { type: "image", imageData: toolResult._image_base64, mimeType: toolResult._image_mime || 'image/png' }
+                    ]
+                };
+                messages.push(imageMessage);
+                if (chatId) {
+                    await saveMessage(chatId, imageMessage, turnInfo);
+                    log(`[CHAT-SAVE] Saved synthetic image message for view_image`);
+                }
+                // Push the image to the frontend via SSE so it renders live
+                if (requestId) {
+                    addToolEvent(requestId, {
+                        type: "image_content",
+                        data: { imageData: toolResult._image_base64, mimeType: toolResult._image_mime || 'image/png' }
+                    });
+                }
             }
 
             // browser_screenshot / browser_zoom_screenshot: the screenshot bytes
@@ -918,6 +951,13 @@ async function executeToolCallsAndContinue(
                     if (chatId) {
                         await saveMessage(chatId, screenshotMessage, turnInfo);
                         log(`[CHAT-SAVE] Saved synthetic image message for ${toolCall.function.name}`);
+                    }
+                    // Push the image to the frontend via SSE so it renders live
+                    if (requestId) {
+                        addToolEvent(requestId, {
+                            type: "image_content",
+                            data: { imageData: lastShot.base64, mimeType: lastShot.mimeType || 'image/jpeg' }
+                        });
                     }
                 }
             }

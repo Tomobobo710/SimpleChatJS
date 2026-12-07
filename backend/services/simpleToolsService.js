@@ -35,6 +35,7 @@ const DEFAULT_CONFIG = {
     write_file: true,
     edit_file: true,
     shell_run: true,
+    view_image: true,
     output_limit_kb: DEFAULT_OUTPUT_LIMIT_KB
 };
 
@@ -244,6 +245,18 @@ function getToolDefinitions(shellInfo, config, defaultTimeoutSec = 360) {
                 required: ['command'],
                 additionalProperties: false
             }
+        },
+        {
+            name: 'view_image',
+            description: fillTemplate('View an image file on disk. Reads the file and returns it as a visible image in the conversation — both you (the model) and the user will see it rendered inline. Supports PNG, JPEG, GIF, WebP, BMP. Use this to inspect screenshots, captured frames, UI mockups, or any image file.\nYou are on {os_name}.\nFile path example: {example_path}\nRequired: path.', shellName, limitKb),
+            input_schema: {
+                type: 'object',
+                properties: {
+                    path: { type: 'string', description: 'Path to the image file (absolute or relative)' }
+                },
+                required: ['path'],
+                additionalProperties: false
+            }
         }
     ];
 }
@@ -267,6 +280,8 @@ async function executeSimpleTool(toolName, args, opts = {}) {
             return doEdit(args, opts.cwd);
         case 'shell_run':
             return doShellRun(args, opts, shellCap);
+        case 'view_image':
+            return doViewImage(args, opts.cwd);
         default:
             throw new Error(`Unknown SimpleTool: ${toolName}`);
     }
@@ -814,6 +829,83 @@ async function doShellRun(args, opts = {}, shellCap = (DEFAULT_OUTPUT_LIMIT_KB -
             error: error.message
         };
     }
+}
+
+// --- view_image ---
+
+// Map file extensions to MIME types for common image formats.
+const IMAGE_MIME_MAP = {
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.gif': 'image/gif',
+    '.webp': 'image/webp',
+    '.bmp': 'image/bmp',
+    '.svg': 'image/svg+xml',
+    '.ico': 'image/x-icon',
+    '.tiff': 'image/tiff',
+    '.tif': 'image/tiff'
+};
+
+// Max image size in bytes (10MB). Larger images are rejected to avoid blowing
+// up context / memory.
+const VIEW_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
+
+async function doViewImage(args, cwd) {
+    const filePath = args?.path;
+    if (!filePath) {
+        throw new Error('Missing required field: path');
+    }
+    const resolvedPath = (cwd && !path.isAbsolute(filePath))
+        ? path.resolve(cwd, filePath)
+        : filePath;
+
+    // Check file exists and is readable
+    let stats;
+    try {
+        stats = fs.statSync(resolvedPath);
+    } catch (error) {
+        if (error.code === 'ENOENT') {
+            throw new Error(`Cannot view image '${resolvedPath}': file not found`);
+        }
+        if (error.code === 'EACCES') {
+            throw new Error(`Cannot view image '${resolvedPath}': permission denied`);
+        }
+        throw new Error(`Cannot view image '${resolvedPath}': ${error.message}`);
+    }
+
+    if (stats.isDirectory()) {
+        throw new Error(`Cannot view image '${resolvedPath}': is a directory`);
+    }
+
+    if (stats.size > VIEW_IMAGE_MAX_BYTES) {
+        throw new Error(`Image too large: ${(stats.size / 1024 / 1024).toFixed(1)}MB (max ${VIEW_IMAGE_MAX_BYTES / 1024 / 1024}MB)`);
+    }
+
+    // Determine MIME type from extension
+    const ext = path.extname(resolvedPath).toLowerCase();
+    const mimeType = IMAGE_MIME_MAP[ext] || 'image/png';
+
+    // Read the file as binary and convert to base64
+    let buffer;
+    try {
+        buffer = fs.readFileSync(resolvedPath);
+    } catch (error) {
+        throw new Error(`Failed to read image '${resolvedPath}': ${error.message}`);
+    }
+
+    const base64 = buffer.toString('base64');
+
+    // Return metadata for the tool result (what the model sees as text).
+    // The actual image is pushed as a synthetic user message by chatStreamService.
+    return {
+        success: true,
+        path: resolvedPath,
+        mime_type: mimeType,
+        size_bytes: stats.size,
+        _image_base64: base64,   // consumed by chatStreamService, stripped before model sees it
+        _image_mime: mimeType    // same
+    };
 }
 
 module.exports = {

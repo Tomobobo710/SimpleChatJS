@@ -184,6 +184,7 @@ class Turn {
         }
 
         const processor = new StreamingMessageProcessor();
+        const imageBlocks = [];
 
         for (const msg of this.messages) {
             if (msg.toolCallId) continue;
@@ -206,10 +207,11 @@ class Turn {
             if (typeof content === 'string') {
                 processor.addChunk(content);
             } else if (Array.isArray(content)) {
-                const textParts = content.filter(part => part.type === 'text');
-                textParts.forEach(part => {
-                    if (part.text) {
+                content.forEach(part => {
+                    if (part.type === 'text' && part.text) {
                         processor.addChunk(part.text);
+                    } else if (part.type === 'image') {
+                        imageBlocks.push(new Block({ type: 'image', content: '', metadata: { imageData: part.imageData, mimeType: part.mimeType } }));
                     }
                 });
             }
@@ -265,7 +267,7 @@ class Turn {
         }
 
         processor.finalize();
-        const blocks = processor.getBlocks() || [];
+        const blocks = [...(processor.getBlocks() || []), ...imageBlocks];
         const primary = primaryMessage || this.messages[0];
 
         // Collect debug data from all messages in this turn

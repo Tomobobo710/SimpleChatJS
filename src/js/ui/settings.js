@@ -120,6 +120,7 @@ async function loadSettingsIntoModal() {
         document.getElementById('st-write-file').checked = simpleConfig.write_file !== false;
         document.getElementById('st-edit-file').checked = simpleConfig.edit_file !== false;
         document.getElementById('st-shell-run').checked = simpleConfig.shell_run !== false;
+        document.getElementById('st-view-image').checked = simpleConfig.view_image !== false;
         document.getElementById('st-output-limit').value =
             Number.isFinite(simpleConfig.output_limit_kb) ? simpleConfig.output_limit_kb : 99;
 
@@ -516,6 +517,7 @@ async function handleSaveSettings() {
             write_file: document.getElementById('st-write-file').checked,
             edit_file: document.getElementById('st-edit-file').checked,
             shell_run: document.getElementById('st-shell-run').checked,
+            view_image: document.getElementById('st-view-image').checked,
             output_limit_kb: Number.isFinite(parsedLimit) ? Math.max(2, parsedLimit) : 99
         };
         await saveSimpleToolsConfig(simpleToolsConfig);

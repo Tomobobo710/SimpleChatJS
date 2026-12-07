@@ -147,6 +147,9 @@ class StreamingMessageProcessor {
             case 'tool_execution_complete':
                 this._onToolExecutionComplete(data);
                 break;
+            case 'image_content':
+                this._onImageContent(data);
+                break;
         }
     }
 
@@ -544,6 +547,8 @@ class StreamingMessageProcessor {
                 blocks.push(item.ref);
             } else if (item.type === 'tool') {
                 blocks.push(item.ref);
+            } else if (item.type === 'image') {
+                blocks.push(item.ref);
             } else if (item.type === 'system' && item.content.trim()) {
                 blocks.push(new Block({ type: 'system', content: item.content, metadata: {} }));
             } else if (item.type === 'chat' && item.content.trim()) {
@@ -616,6 +621,16 @@ class StreamingMessageProcessor {
             activeReasoningBlock: this._activeReasoningBlock,
             blockSequence: this._blockSequence
         };
+    }
+
+    _onImageContent(data) {
+        if (!data || !data.imageData) return;
+        const imageBlock = new Block({
+            type: 'image',
+            content: '',
+            metadata: { imageData: data.imageData, mimeType: data.mimeType || 'image/png' }
+        });
+        this._blockSequence.push({ type: 'image', ref: imageBlock });
     }
 }
 
