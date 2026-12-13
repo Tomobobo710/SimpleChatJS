@@ -14,8 +14,51 @@ function serverRoot(apiUrl) {
     return String(apiUrl || "").replace(/\/+$/, "").replace(/\/v1$/, "");
 }
 
-// Read n_ctx from llama-server /props. Cached per base URL; null if unavailable.
-async function detectWindow(apiUrl) {
+// Google Gemini: model metadata exposes inputTokenLimit. UNVERIFIED against a live key.
+async function googleWindow(settings) {
+    const model = String(settings.modelName || "").replace(/^models\//, "");
+    if (!model || !settings.apiKey) return null;
+    const key = `google:${model}`;
+    if (windowCache.has(key)) return windowCache.get(key);
+    try {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}?key=${encodeURIComponent(settings.apiKey)}`;
+        const res = await fetch(url, { signal: AbortSignal.timeout(3000) });
+        if (!res.ok) return null;
+        const n = Number((await res.json())?.inputTokenLimit);
+        if (!Number.isFinite(n) || n <= 0) return null;
+        windowCache.set(key, n);
+        return n;
+    } catch (_) {
+        return null;
+    }
+}
+
+// Anthropic: GET /v1/models/{id} returns max_input_tokens. UNVERIFIED against a live key.
+async function anthropicWindow(settings) {
+    const model = String(settings.modelName || "");
+    if (!model || !settings.apiKey) return null;
+    const key = `anthropic:${model}`;
+    if (windowCache.has(key)) return windowCache.get(key);
+    try {
+        const res = await fetch(`https://api.anthropic.com/v1/models/${encodeURIComponent(model)}`, {
+            headers: { "x-api-key": settings.apiKey, "anthropic-version": "2023-06-01" },
+            signal: AbortSignal.timeout(3000),
+        });
+        if (!res.ok) return null;
+        const n = Number((await res.json())?.max_input_tokens);
+        if (!Number.isFinite(n) || n <= 0) return null;
+        windowCache.set(key, n);
+        return n;
+    } catch (_) {
+        return null;
+    }
+}
+
+// Window for the active endpoint: llama-server /props n_ctx, or Google inputTokenLimit,
+// or Anthropic max_input_tokens. Cached per base URL; null if unavailable.
+async function detectWindow(apiUrl, settings = {}) {
+    if (/generativelanguage\.googleapis\.com/i.test(String(apiUrl || ""))) return googleWindow(settings);
+    if (/api\.anthropic\.com/i.test(String(apiUrl || ""))) return anthropicWindow(settings);
     const root = serverRoot(apiUrl);
     if (!root || !/^https?:\/\//i.test(root)) return null;
     if (windowCache.has(root)) return windowCache.get(root);
@@ -109,7 +152,7 @@ async function getContextUsage(chatId) {
 
     let window = 0;
     let source = "unknown";
-    const detected = await detectWindow(settings.apiUrl);
+    const detected = await detectWindow(settings.apiUrl, settings);
     if (detected) {
         window = detected;
         source = "detected";

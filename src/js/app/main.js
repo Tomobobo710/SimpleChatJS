@@ -307,6 +307,8 @@ function autoCompactEnabled() {
 function isContextOverflowError(error) {
     if (!error) return false;
     if (error.httpStatus === 413) return true;
+    // Structured codes first: OpenAI context_length_exceeded, llama-server exceed_context_size_error.
+    if (/"(context_length_exceeded|exceed_context_size_error)"/.test(error.errorText || "")) return true;
     const text = `${error.errorText || ""} ${error.message || ""}`.toLowerCase();
     if (!text) return false;
     return (

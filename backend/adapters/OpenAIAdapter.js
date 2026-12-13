@@ -42,6 +42,8 @@ class OpenAIAdapter extends BaseResponseAdapter {
             model: unifiedRequest.model,
             messages: processedMessages,
             stream: true,
+            // Ask for the final usage chunk so the context meter gets a measured prompt size.
+            stream_options: { include_usage: true },
             ...(unifiedRequest.tools?.length ? { tools: unifiedRequest.tools } : {})
         };
 

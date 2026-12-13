@@ -317,7 +317,7 @@ const MARKER = "[...earlier conversation omitted to fit the summary request...]\
 async function summaryWindow() {
     const { detectWindow } = require("./contextUsageService");
     const settings = getCurrentSettings() || {};
-    return (await detectWindow(settings.apiUrl)) || Number(settings.contextWindowOverride) || 0;
+    return (await detectWindow(settings.apiUrl, settings)) || Number(settings.contextWindowOverride) || 0;
 }
 
 // Tokens of recent turns kept verbatim: a share of the context window,
