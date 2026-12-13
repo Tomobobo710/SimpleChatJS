@@ -1,0 +1,11 @@
+/* Context-usage meter shown under the message input. */
+.context-meter {
+    font-size: 12px;
+    color: var(--text-muted, #888);
+    padding: 2px 4px 0;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+.context-meter[hidden] { display: none; }
+.context-meter.warn { color: #d9a441; }
+.context-meter.danger { color: #e05d5d; }

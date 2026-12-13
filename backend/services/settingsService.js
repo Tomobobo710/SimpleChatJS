@@ -83,10 +83,17 @@ function getDefaultProfileSettings() {
         systemPrompt: DEFAULT_SYSTEM_PROMPT,
         // Context compaction (summarize-only)
         autoCompactOnOverflow: false, // compact + retry when a request overflows context
+        // Context window in tokens. 0 = auto-detect (llama-server /props); set only as a fallback.
+        contextWindowOverride: 0,
         compactionAutoCollapseSec: 3, // auto-collapse the response dropdown after N s (0 = never)
-        // Keep the last N turns verbatim; fold everything older into the summary. Keep UP
-        // TO N (fewer if the chat is shorter); 0 keeps none. Default 4.
-        compactionKeepTurns: 4,
+        // Proactive auto-compaction: compact before a request would overflow.
+        autoCompactEnabled: false,
+        // Trigger when used/window >= this percent...
+        autoCompactThresholdPct: 85,
+        // ...but never later than window - this many tokens (headroom for small windows).
+        autoCompactMinReserveTokens: 16000,
+        // Newest messages (by estimated tokens) kept verbatim beside the summary. 0 keeps none.
+        compactionKeepPct: 15,
         // The editable compaction prompt template (System tab).
         compactionPromptTemplate: DEFAULT_COMPACTION_TEMPLATE,
         shell: 'bash', // resolved at init time if not present

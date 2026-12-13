@@ -18,6 +18,7 @@ const { saveMessage, setMessageDebugByTurn, setLatestMessageDebug } = require(".
 const { getTurnInfo } = require("./turnService");
 const checkpointService = require("./checkpointService");
 const responseAdapterFactory = require("../adapters/ResponseAdapterFactory");
+const { refreshLlamaServerDetection } = require("../adapters/providerRegistry");
 const UnifiedResponse = require("../adapters/UnifiedResponse");
 
 // Hang error wire-debug on the error message just saved for this turn (its latest
@@ -212,6 +213,8 @@ async function executeStreamingLoop(
         return;
     }
 
+    // Probe llama-server (cached per URL) so auto profiles pick the right adapter
+    await refreshLlamaServerDetection(currentSettings.apiUrl);
     // Get the appropriate adapter for current settings
     const adapter = responseAdapterFactory.getAdapter(currentSettings);
     log(`[ADAPTER] Using ${adapter.providerName} adapter`);
@@ -609,7 +612,8 @@ async function executeStreamingLoop(
                     rawResponseBody,
                     enabledToolsFilter,
                     shellInfo,
-                    cwd
+                    cwd,
+                    unifiedResponse
                 );
             } else {
                 // Save final assistant response to history
@@ -754,7 +758,8 @@ async function executeToolCallsAndContinue(
     rawResponseBody = "",
     enabledToolsFilter = null,
     shellInfo = null,
-    cwd = null
+    cwd = null,
+    streamedResponse = null
 ) {
     // Build this round's wire-debug and store it ON this assistant message (its own
     // debug_data) — persisted for reload, emitted live below. Tool RESULTS are NOT
@@ -769,7 +774,15 @@ async function executeToolCallsAndContinue(
             targetUrl,
             requestData,
             apiRes,
-            unifiedResponse: { content: assistantMessage || "", toolCalls, hasToolCalls: () => true, reasoning: reasoning || "" },
+            // Carry the streamed round's usage/timings through so tool-call rounds persist them.
+            unifiedResponse: {
+                content: assistantMessage || "",
+                toolCalls,
+                hasToolCalls: () => true,
+                reasoning: reasoning || "",
+                usage: streamedResponse?.usage || null,
+                timings: streamedResponse?.timings || null
+            },
             rawResponseBody
         });
         responseDebugEntry = { response: debugPayload.response };
@@ -1035,7 +1048,9 @@ async function executeToolCallsAndContinue(
 // Process chat request (entry point from routes)
 async function processRequest(req, res) {
     const { db } = require("../config/database");
-    const { chat_id, enabled_tools, request_id, parent_turn_id, turn_id, history_anchor_turn_id } = req.body || {};
+    const { chat_id, enabled_tools, request_id, parent_turn_id, turn_id, history_anchor_turn_id, tools_disabled } = req.body || {};
+    // Hoisted so the error path (catch below) can still see it; null = no checkpoint.
+    let cwd = null;
     try {
 
         // Build messages for API from chat history.
@@ -1082,7 +1097,7 @@ async function processRequest(req, res) {
         // Resolve the working directory for shell_run on a per-chat basis.
         // Priority: project dir (project-scoped chat) -> defaultCwd -> home.
         // process.cwd() is never considered.
-        const cwd = projectService.resolveCwdForChat(chat_id, currentSettings);
+        cwd = projectService.resolveCwdForChat(chat_id, currentSettings);
 
         // REQUEST turn barrier: checkpoint the project dir before this
         // request is processed, so any change (AI or user-made, made since
@@ -1144,6 +1159,12 @@ async function processRequest(req, res) {
                     parameters: def.input_schema
                 }
             });
+        }
+
+        // Internal bypass (tests/tooling): send the turn with no tools at all. Applied after
+        // every tool source is merged; user settings are never changed.
+        if (tools_disabled === true) {
+            tools.length = 0;
         }
 
         const requestId = request_id || 'req_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);

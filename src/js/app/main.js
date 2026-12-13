@@ -173,7 +173,22 @@ async function onSubmitRequest(retryContent = null, retryAfterCompact = false) {
 
     try {
         const history = await getChatHistory(currentChatId);
-        const parentTurnId = await getActiveTerminalTurnId(currentChatId, history);
+        let parentTurnId = await getActiveTerminalTurnId(currentChatId, history);
+
+        // Proactive auto-compaction: compact BEFORE the send would overflow, so the user
+        // doesn't hit a context error first. Skipped on the overflow retry (already compacted).
+        if (!retryAfterCompact && await shouldAutoCompactBeforeSend(currentChatId, messageContent)) {
+            setLoading(true);
+            const meterEl = document.getElementById('contextMeter');
+            if (meterEl) { meterEl.textContent = 'Auto-compacting…'; meterEl.className = 'context-meter warn'; meterEl.hidden = false; }
+            logger.info('[AUTO-COMPACT] Context near limit — compacting before send.');
+            const compacted = await runCompaction(currentChatId, { anchorTurnId: parentTurnId });
+            if (compacted && compacted.success) {
+                parentTurnId = await getActiveTerminalTurnId(currentChatId);
+            } else {
+                logger.warn(`[AUTO-COMPACT] Pre-send compaction did not run (${compacted?.reason}); sending anyway.`);
+            }
+        }
 
         let messages = [{ role: "user", content: messageContent }];
 
@@ -253,6 +268,30 @@ async function onSubmitRequest(retryContent = null, retryAfterCompact = false) {
     } finally {
         streamManager.refreshSendButton();
         messageInput.focus();
+    }
+}
+
+// Proactive check: true when the chat's measured/estimated usage plus the new message would
+// cross the effective limit = min(threshold% of window, window - minReserveTokens).
+// Fails open (false) if the window is unknown or the usage fetch fails.
+async function shouldAutoCompactBeforeSend(chatId, messageContent) {
+    const settings = window.cachedSettings() || {};
+    if (settings.autoCompactEnabled !== true) return false;
+    try {
+        const res = await fetch(`${API_BASE}/api/chat/${chatId}/context-usage`);
+        if (!res.ok) return false;
+        const u = await res.json();
+        if (!u.window) return false;
+        const pct = Number.isFinite(settings.autoCompactThresholdPct) ? settings.autoCompactThresholdPct : 85;
+        const reserve = Number.isFinite(settings.autoCompactMinReserveTokens) ? settings.autoCompactMinReserveTokens : 16000;
+        const limit = Math.min(u.window * pct / 100, u.window - reserve);
+        // The meter does not include the message being sent yet: add it (chars/4).
+        const text = typeof messageContent === 'string' ? messageContent : JSON.stringify(messageContent || '');
+        const pending = Math.ceil(text.length / 4);
+        return u.used + pending >= limit;
+    } catch (e) {
+        logger.warn('[AUTO-COMPACT] Usage check failed; not compacting:', e);
+        return false;
     }
 }
 

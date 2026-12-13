@@ -7,6 +7,7 @@ const { saveMessage, setMessageDebugByTurn } = require("../services/messageRepos
 const { getTurnInfo, deleteBranchSelections, loadBranchSelections, saveBranchSelections } = require("../services/turnService");
 const { compactChat, retryCompactionResponse } = require("../services/compactionService");
 const { initializeToolEvents } = require("../services/toolEventService");
+const { getContextUsage } = require("../services/contextUsageService");
 const { log } = require("../utils/logger");
 const { getUserdataPath } = require("../utils/pathUtils");
 
@@ -209,6 +210,15 @@ router.post("/chats", async (req, res) => {
 });
 
 // Get chat history including errored messages for UI display
+// Context-window usage for the meter: { used, window, percent, source, ... }
+router.get("/chat/:id/context-usage", async (req, res) => {
+    try {
+        res.json(await getContextUsage(req.params.id));
+    } catch (error) {
+        res.status(500).json({ error: error.message });
+    }
+});
+
 router.get("/chat/:id/history", (req, res) => {
     const chatId = req.params.id;
     const includeErrors = req.query.includeErrors !== 'false'; // default to true

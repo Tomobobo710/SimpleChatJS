@@ -319,8 +319,13 @@ async function loadSettingsIntoModal() {
 
         // Compaction (Tokens tab)
         document.getElementById('autoCompactOnOverflow').checked = settings.autoCompactOnOverflow === true;
-        document.getElementById('compactionKeepTurns').value =
-            Number.isFinite(settings.compactionKeepTurns) ? settings.compactionKeepTurns : 4;
+        document.getElementById('compactionKeepPct').value =
+            Number.isFinite(settings.compactionKeepPct) ? settings.compactionKeepPct : 15;
+        document.getElementById('autoCompactEnabled').checked = settings.autoCompactEnabled === true;
+        document.getElementById('autoCompactThresholdPct').value =
+            Number.isFinite(settings.autoCompactThresholdPct) ? settings.autoCompactThresholdPct : 85;
+        document.getElementById('autoCompactMinReserveTokens').value =
+            Number.isFinite(settings.autoCompactMinReserveTokens) ? settings.autoCompactMinReserveTokens : 16000;
         document.getElementById('compactionAutoCollapseSec').value =
             Number.isFinite(settings.compactionAutoCollapseSec) ? settings.compactionAutoCollapseSec : 3;
 
@@ -431,9 +436,18 @@ async function handleSaveSettings() {
 
         // Context compaction (Tokens tab)
         autoCompactOnOverflow: document.getElementById('autoCompactOnOverflow').checked,
-        compactionKeepTurns: (() => {
-            const v = parseInt(document.getElementById('compactionKeepTurns').value, 10);
-            return Number.isFinite(v) && v >= 0 ? v : 4;
+        compactionKeepPct: (() => {
+            const v = parseInt(document.getElementById('compactionKeepPct').value, 10);
+            return Number.isFinite(v) && v >= 0 && v <= 100 ? v : 15;
+        })(),
+        autoCompactEnabled: document.getElementById('autoCompactEnabled').checked,
+        autoCompactThresholdPct: (() => {
+            const v = parseInt(document.getElementById('autoCompactThresholdPct').value, 10);
+            return Number.isFinite(v) && v >= 1 && v <= 100 ? v : 85;
+        })(),
+        autoCompactMinReserveTokens: (() => {
+            const v = parseInt(document.getElementById('autoCompactMinReserveTokens').value, 10);
+            return Number.isFinite(v) && v >= 0 ? v : 16000;
         })(),
         compactionAutoCollapseSec: (() => {
             const v = parseInt(document.getElementById('compactionAutoCollapseSec').value, 10);

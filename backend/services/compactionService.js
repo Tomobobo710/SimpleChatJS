@@ -22,6 +22,7 @@ const { getCurrentSettings, DEFAULT_COMPACTION_TEMPLATE } = require("./settingsS
 const { saveMessage, getChatHistoryForAPI } = require("./messageRepository");
 const { getTurnInfo, getAncestorTurnIds } = require("./turnService");
 const responseAdapterFactory = require("../adapters/ResponseAdapterFactory");
+const { refreshLlamaServerDetection } = require("../adapters/providerRegistry");
 const UnifiedResponse = require("../adapters/UnifiedResponse");
 const { addToolEvent } = require("./toolEventService");
 
@@ -98,9 +99,10 @@ function expandSummaryPrompt(shell, transcript) {
 // Reuses the adapter's request conversion + streaming chunk parser (processChunk),
 // so it handles every provider the normal response path does. onDelta lets callers
 // forward the summary to the UI live (SSE), the same way tool dropdowns stream.
-function requestSummary(promptText, onDelta) {
+async function requestSummary(promptText, onDelta) {
+    const settings = getCurrentSettings();
+    await refreshLlamaServerDetection(settings.apiUrl);
     return new Promise((resolve, reject) => {
-        const settings = getCurrentSettings();
         const adapter = responseAdapterFactory.getAdapter(settings);
 
         const unified = responseAdapterFactory.createUnifiedRequest(
@@ -112,6 +114,7 @@ function requestSummary(promptText, onDelta) {
         requestData.stream = true;
         // Never let tools sneak into a summary call.
         delete requestData.tools;
+
 
         const targetUrl = adapter.getEndpointUrl(settings);
         const headers = { ...adapter.getHeaders(settings) };
@@ -294,36 +297,104 @@ function getLatestSummary(chatId, anchorTurnId = null) {
     return row ? row.content : null;
 }
 
-// Run a compaction for a chat on the active branch. `anchorTurnId` restricts history
-// to that lineage (pass the current terminal turn); null = full history.
-// One control: keep the last N turns (from settings, default 4; 0 = keep none), fold the
-// rest into the summary. No token budget, no threshold, no guard — if you asked to
-// compact, it compacts. The only non-op is an empty chat.
-// Returns { ok, record, reason }.
-// `promptOverride` (optional): an edited prompt SHELL to use instead of the templated
-// one — from Edit & Retry on a compaction request. The fresh transcript is appended
-// after it, so the override is just the instruction/template text.
-async function compactChat(chatId, { keepTurns, anchorTurnId = null, requestId = null, promptOverride = null } = {}) {
+// Estimated tokens of a turn's text (chars/4), matching contextUsageService.
+function turnTokens(turn) {
+    let chars = 0;
+    for (const m of turn.messages) chars += String(m.content ?? "").length;
+    return Math.ceil(chars / 4);
+}
+
+// Summary sizing: the summary
+// request is aimed at `window - min(SUMMARY_RESERVE_MIN, output)` so the model keeps real room to
+// think and write. Chars are estimated at ~4 per token.
+const CHARS_PER_TOKEN = 4;
+const SUMMARY_RESERVE_MIN = 16000;
+const RESERVE_SHARE = 0.15;
+// Each rejection retries at this share of the rejected size.
+const SHRINK_STEPS = [0.85, 0.7, 0.5, 0.35];
+const MARKER = "[...earlier conversation omitted to fit the summary request...]\n\n";
+
+async function summaryWindow() {
+    const { detectWindow } = require("./contextUsageService");
+    const settings = getCurrentSettings() || {};
+    return (await detectWindow(settings.apiUrl)) || Number(settings.contextWindowOverride) || 0;
+}
+
+// Tokens of recent turns kept verbatim: a share of the context window,
+// never more than the room left for the summary request, so the kept tail always fits.
+// Falls back to a fixed 15000 only when the window is unknown.
+async function keepBudget(settings) {
+    const window = await summaryWindow();
+    const share = Number.isFinite(settings.compactionKeepPct) ? settings.compactionKeepPct : 15;
+    if (!(window > 0)) return Number.isFinite(settings.compactionKeepTokens) ? settings.compactionKeepTokens : 15000;
+    const reserve = Math.max(Math.floor(window * RESERVE_SHARE), window >= 2 * SUMMARY_RESERVE_MIN ? SUMMARY_RESERVE_MIN : 0);
+    const room = window - reserve;
+    return Math.min(Math.floor(window * share / 100), room);
+}
+
+// Keep the NEWEST part of `transcript` so it fits `maxChars`, starting at a message boundary.
+function keepNewestChars(transcript, maxChars) {
+    if (transcript.length <= maxChars) return transcript;
+    if (maxChars <= 0) return "";
+    const kept = transcript.slice(transcript.length - Math.max(0, maxChars - MARKER.length));
+    const boundary = kept.indexOf("\n\n");
+    return MARKER + (boundary >= 0 ? kept.slice(boundary + 2) : kept);
+}
+
+// Transcript size that leaves SUMMARY_RESERVE_MIN of the window for the reply. Unknown window: no trim.
+async function fitTranscriptToWindow(promptShell, transcript) {
+    const window = await summaryWindow();
+    if (!(window > 0)) return transcript;
+    // A window too small to give up SUMMARY_RESERVE_MIN keeps a share of itself instead.
+    const reserve = Math.max(Math.floor(window * RESERVE_SHARE), window >= 2 * SUMMARY_RESERVE_MIN ? SUMMARY_RESERVE_MIN : 0);
+    const room = window - reserve;
+    const shellChars = expandSummaryPrompt(promptShell, "").length;
+    const fitted = keepNewestChars(transcript, room * CHARS_PER_TOKEN - shellChars);
+    if (fitted !== transcript) log(`[COMPACT] Transcript trimmed ${transcript.length} -> ${fitted.length} chars to fit window ${window}`);
+    return fitted;
+}
+
+// Newest turns kept verbatim, by token budget. Walks back from the newest
+// turn while the running total fits `keepTokens`. Turns are the lineage unit, so the cut is
+// at a turn boundary: a tool call and its result always stay together. If everything fits,
+// keep only the latest user exchange rather than duplicating the whole chat beside the summary.
+function selectTailByTokens(contentTurns, keepTokens) {
+    let total = 0;
+    let start = contentTurns.length;
+    while (start > 0) {
+        const next = total + turnTokens(contentTurns[start - 1]);
+        if (next > keepTokens) break;
+        total = next;
+        start--;
+    }
+    if (start > 0) return start;
+    // Everything fits: keep from the latest user turn on (or summarize all if there is none).
+    const latestUser = contentTurns.findLastIndex((t) => t.messages.some((m) => m.role === "user"));
+    return latestUser > 0 ? latestUser : contentTurns.length;
+}
+
+// Run a compaction for a chat on the active branch. `anchorTurnId` restricts history to that
+// lineage (pass the current terminal turn); null = full history. The newest turns within
+// `keepTokens` (default: keepBudget from settings) stay verbatim; older turns are summarized.
+// Returns { ok, record, reason }. `promptOverride` (optional): an edited prompt SHELL used
+// instead of the templated one (Edit & Retry on a compaction request).
+async function compactChat(chatId, { keepTokens, anchorTurnId = null, requestId = null, promptOverride = null } = {}) {
     const s = getCurrentSettings() || {};
-    const keep = Number.isFinite(keepTurns)
-        ? keepTurns
-        : (Number.isFinite(s.compactionKeepTurns) ? s.compactionKeepTurns : 4);
+    const budget = Number.isFinite(keepTokens) ? keepTokens : await keepBudget(s);
 
     const messages = getChatHistoryForAPI(chatId, anchorTurnId);
     if (!messages.length) return { ok: false, reason: "empty_history" };
 
-    // Content turns only (prior compaction boundary turns aren't content). Keep the last
-    // `keep` of them; fold everything older into the summary.
+    // Content turns only (prior compaction boundary turns aren't content).
     const turns = groupTurns(messages);
     const contentTurns = turns.filter((t) => !isBoundaryTurnType(t.turnType));
     if (contentTurns.length === 0) return { ok: false, reason: "empty_history" };
 
-    const keepN = Math.max(0, Math.floor(keep) || 0);
-    const splitAt = Math.max(0, contentTurns.length - keepN);
+    const splitAt = selectTailByTokens(contentTurns, Math.max(0, budget));
     const headTurns = contentTurns.slice(0, splitAt);
     const tailTurns = contentTurns.slice(splitAt);
 
-    // Nothing older than the kept tail — the keep count already covers the whole chat.
+    // Nothing older than the kept tail — the budget already covers the whole chat.
     if (headTurns.length === 0) return { ok: false, reason: "nothing_to_compact" };
 
     const coveredTurnIds = headTurns.map((t) => t.turnId).filter(Boolean);
@@ -360,7 +431,11 @@ async function compactChat(chatId, { keepTurns, anchorTurnId = null, requestId =
     const promptShell = (promptOverride && promptOverride.trim())
         ? promptOverride
         : buildSummaryPromptShell(previousSummary);
-    const expandedPrompt = expandSummaryPrompt(promptShell, transcript);
+    // The summary call must itself fit the model window. When the head is larger than the
+    // window allows, keep the NEWEST part of the transcript (closest to the kept tail) and
+    // mark the cut, instead of letting the summary request overflow and fail.
+    const fitted = await fitTranscriptToWindow(promptShell, transcript);
+    const expandedPrompt = expandSummaryPrompt(promptShell, fitted);
     const model = getCurrentSettings().modelName || null;
 
     log(`[COMPACT] Summarizing ${headMessages.length} message(s) across ${headTurns.length} turn(s) for chat ${chatId}`);
@@ -390,7 +465,7 @@ async function compactChat(chatId, { keepTurns, anchorTurnId = null, requestId =
     //    surface the error and let the caller decide; applyCompaction ignores it.
     let summary;
     try {
-        summary = await requestSummary(expandedPrompt, (delta) => {
+        summary = await requestSummaryShrinking(promptShell, fitted, (delta) => {
             if (requestId) addToolEvent(requestId, { type: "compaction_delta", data: { text: delta } });
         });
     } catch (err) {
@@ -423,6 +498,27 @@ async function compactChat(chatId, { keepTurns, anchorTurnId = null, requestId =
 
     log(`[COMPACT] Saved compaction for chat ${chatId} (response turn ${res.turn_id})`);
     return { ok: true, record: { request_turn_id: req.request_turn_id, turn_id: res.turn_id, parent_turn_id: res.parent_turn_id, meta: res.meta } };
+}
+
+// A rejected summary (context overflow) is retried with a smaller transcript: the target is the
+// rejected size times the next SHRINK_STEPS entry, and the oldest transcript is dropped first.
+async function requestSummaryShrinking(promptShell, transcript, onDelta) {
+    const window = await summaryWindow();
+    let current = transcript;
+    for (let rejections = 0; ; rejections++) {
+        try {
+            return await requestSummary(expandSummaryPrompt(promptShell, current), onDelta);
+        } catch (err) {
+            const overflow = /context|too large|exceed|maximum/i.test(err.message || "");
+            const step = SHRINK_STEPS[rejections];
+            if (!overflow || step === undefined || !(window > 0)) throw err;
+            const rejectedChars = expandSummaryPrompt(promptShell, current).length;
+            const shellChars = expandSummaryPrompt(promptShell, "").length;
+            const target = Math.floor((rejectedChars / CHARS_PER_TOKEN) * step) * CHARS_PER_TOKEN;
+            log(`[COMPACT] Summary rejected (${err.message.slice(0, 120)}); shrinking to ${step * 100}%`);
+            current = keepNewestChars(current, target - shellChars);
+        }
+    }
 }
 
 // Retry a compaction RESPONSE: regenerate ONLY the summary, parented on the EXISTING

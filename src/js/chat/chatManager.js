@@ -536,6 +536,33 @@ async function getActiveTerminalTurnId(chatId, history = null) {
 // caller (navigateBranch) already updated selectedSiblings in memory AND persisted
 // it via saveBranchSelections moments earlier — re-fetching would just read back the
 // exact same data we already have, so it's safe to skip.
+// Context-usage meter under the input. Fire-and-forget; never blocks rendering.
+async function refreshContextMeter(chatId) {
+    const meter = document.getElementById('contextMeter');
+    if (!meter) return;
+    if (!chatId) { meter.hidden = true; return; }
+    try {
+        const res = await fetch(`${API_BASE}/api/chat/${chatId}/context-usage`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const u = await res.json();
+        if (!u.window) {
+            meter.textContent = `${u.used.toLocaleString()} tokens (window unknown)`;
+            meter.className = 'context-meter';
+            meter.hidden = false;
+            return;
+        }
+        const fmt = n => n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : `${n}`;
+        meter.textContent = `${fmt(u.used)} / ${fmt(u.window)} · ${Math.round(u.percent)}%`;
+        meter.className = 'context-meter' + (u.percent >= 90 ? ' danger' : u.percent >= 70 ? ' warn' : '');
+        meter.title = u.measured ? `Measured from last response + estimate for ${u.estimated} newer tokens` : 'Estimated (no measured usage yet)';
+        meter.hidden = false;
+    } catch (e) {
+        logger.warn('Context meter refresh failed:', e);
+        meter.hidden = true;
+    }
+}
+window.refreshContextMeter = refreshContextMeter;
+
 async function loadChatHistory(chatId, { skipBranchSelectionsReload = false } = {}) {
     // Set loading indicator before the guard so duplicate clicks during
     // a load show feedback.
@@ -665,6 +692,7 @@ async function loadChatHistory(chatId, { skipBranchSelectionsReload = false } = 
     } finally {
         streamManager.refreshSendButton();
         isLoadingHistory = false;
+        refreshContextMeter(chatId);
     }
 }
 

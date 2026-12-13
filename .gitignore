@@ -17,5 +17,8 @@ opencode.json
 
 # Claude Code
 .claude/
+
+# Local agent planning docs (not for the repo)
+aidocs/
 # Windows artifacts
 nul

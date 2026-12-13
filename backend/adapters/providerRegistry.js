@@ -109,7 +109,8 @@ const PROVIDERS = [
     {
         id: 'llama-server',
         name: 'llama-server',
-        canHandle(url) { return false; }, // explicit selection only
+        // Detected via a cached GET {server}/props probe (see refreshLlamaServerDetection).
+        canHandle(url) { return isLlamaServerUrl(url); },
         getEndpointUrl(baseUrl) {
             return `${baseUrl}/chat/completions`;
         },
@@ -173,6 +174,35 @@ const PROVIDERS = [
         }
     }
 ];
+
+// llama-server is first-class: detected by probing its native /props endpoint once per
+// base URL. The result is cached; canHandle() is synchronous, so callers that need a
+// fresh answer await refreshLlamaServerDetection() first.
+const llamaServerByUrl = new Map();
+
+function llamaServerRoot(apiUrl) {
+    return String(apiUrl || '').replace(/\/+$/, '').replace(/\/v1$/, '');
+}
+
+function isLlamaServerUrl(apiUrl) {
+    if (!apiUrl) return false;
+    return llamaServerByUrl.get(llamaServerRoot(apiUrl)) === true;
+}
+
+async function refreshLlamaServerDetection(apiUrl) {
+    const root = llamaServerRoot(apiUrl);
+    if (!root || !/^https?:\/\//i.test(root)) return false;
+    try {
+        const res = await fetch(`${root}/props`, { signal: AbortSignal.timeout(1500) });
+        const body = res.ok ? await res.json().catch(() => null) : null;
+        const isLlama = !!(body && body.default_generation_settings);
+        llamaServerByUrl.set(root, isLlama);
+        return isLlama;
+    } catch (_) {
+        // Unreachable: don't cache, so a server that starts later is picked up.
+        return false;
+    }
+}
 
 /**
  * Detect provider by URL. Returns the provider definition or null.
@@ -245,6 +275,7 @@ function buildTestConnectionRequestOptions(settings) {
 module.exports = {
     PROVIDERS,
     detectProvider,
+    refreshLlamaServerDetection,
     getProviderById,
     buildModelsRequestOptions,
     buildTestConnectionRequestOptions
