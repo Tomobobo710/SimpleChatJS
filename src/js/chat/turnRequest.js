@@ -451,6 +451,7 @@ class TurnRequest {
                             break;
                         }
                         case 'compaction_start': startCompactionBlocks(event.data); break;
+                        case 'compaction_reasoning': liveCompaction?.appendReasoning(event.data.text || ""); break;
                         case 'compaction_delta': liveCompaction?.appendSummary(event.data.text || ""); break;
                         case 'compaction_done': liveCompaction?.finalize(event.data); break;
                         case 'compaction_failed':

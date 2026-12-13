@@ -1390,10 +1390,26 @@ class ChatRenderer {
 
         // Append-only summary accumulation (per streaming-render-perf).
         let summaryText = "";
+        let thinking = null; // "Thinking Process" dropdown, made on the first thought
+        const collapseThinking = () => {
+            if (thinking && !thinking._userToggled && thinking.element.classList.contains("dd-open")) {
+                thinking.toggleOpen(thinking.element);
+            }
+        };
         return {
             el: marker,
+            appendReasoning(text) {
+                if (!text) return;
+                if (!thinking) {
+                    thinking = new StreamingDropdown(`${ddId}_thinking`, "Thinking Process", "thinking", false);
+                    contentDiv.insertBefore(thinking.element, dropdown.element);
+                }
+                thinking.appendContent(text);
+                if (typeof smartScrollToBottom === "function") smartScrollToBottom(scrollContainer);
+            },
             appendSummary(text) {
                 if (!text) return;
+                if (!summaryText) collapseThinking();
                 summaryText += text;
                 dropdown.appendContent(text);
                 if (typeof smartScrollToBottom === "function") smartScrollToBottom(scrollContainer);
@@ -1563,7 +1579,7 @@ class ChatRenderer {
             blocks: [new Block({
                 type: "compaction_response",
                 content: "",
-                metadata: { summary, keptTurns, model: meta.model, turnId: turn.turnId },
+                metadata: { summary, reasoning: summaryMsg.reasoning, keptTurns, model: meta.model, turnId: turn.turnId },
             })],
             turnId: turn.turnId,
             parentTurnId: turn.parentTurnId,
@@ -1705,7 +1721,10 @@ class ChatRenderer {
                 inner.appendChild(wrap);
             }
         }
-        return dropdown.element;
+        if (!meta.reasoning) return dropdown.element;
+        const both = document.createDocumentFragment();
+        both.append(this.renderThinkingBlock(meta.reasoning, {}), dropdown.element);
+        return both;
     }
 
     // Render thinking block as dropdown. Same auto-expand/auto-collapse policy as

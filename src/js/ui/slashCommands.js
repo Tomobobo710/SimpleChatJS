@@ -236,6 +236,7 @@ async function runCompaction(chatId, { anchorTurnId, promptOverride = null, retr
     // buffered until the live response box exists, then flushed — nothing is dropped.
     let live = null;
     let switching = null;      // promise for the start-time switch+reload+open sequence
+    let pendingReasoning = ""; // same buffering for the model's thinking
     let pendingSummary = "";   // deltas that arrived before `live` existed
     let source = null;
     try {
@@ -275,9 +276,14 @@ async function runCompaction(chatId, { anchorTurnId, promptOverride = null, retr
                     // and flush any deltas that arrived while we were switching.
                     if (typeof chatRenderer?.startCompactionStream === "function") {
                         live = chatRenderer.startCompactionStream({ parentTurnId: newReqTurnId });
+                        if (pendingReasoning) { live.appendReasoning(pendingReasoning); pendingReasoning = ""; }
                         if (pendingSummary) { live.appendSummary(pendingSummary); pendingSummary = ""; }
                     }
                 })();
+            } else if (evt.type === "compaction_reasoning") {
+                const text = evt.data?.text || "";
+                if (live) live.appendReasoning(text);
+                else pendingReasoning += text;
             } else if (evt.type === "compaction_delta") {
                 const text = evt.data?.text || "";
                 if (live) live.appendSummary(text);

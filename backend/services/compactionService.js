@@ -136,8 +136,15 @@ async function requestSummary(promptText, onDelta, signal) {
         const response = new UnifiedResponse().setProvider(adapter.providerName);
         const context = adapter.createContext(settings.modelName, null);
         let emitted = 0; // chars of response.content already forwarded via onDelta
+        let thought = 0; // same, for response.reasoning
 
         const flushDelta = () => {
+            const reasoning = response.reasoning || "";
+            if (reasoning.length > thought) {
+                const delta = reasoning.slice(thought);
+                thought = reasoning.length;
+                try { onDelta?.(delta, "reasoning"); } catch (_) {}
+            }
             const full = response.content || "";
             if (full.length > emitted) {
                 const delta = full.slice(emitted);
@@ -222,7 +229,7 @@ async function saveCompactionRequest(chatId, {
 // this turn's messages (summary + kept copies) + everything after. The originals above
 // stay as frozen archive. `keptMessages` = the raw kept-tail message objects to copy.
 async function saveCompactionResponse(chatId, {
-    summary, requestTurnId, keptMessages, coveredTurnIds, keptTurnIds, model,
+    summary, reasoning, requestTurnId, keptMessages, coveredTurnIds, keptTurnIds, model,
 }) {
     const resInfo = getTurnInfo(requestTurnId, null);
     resInfo.turn_type = "compaction_response";
@@ -239,6 +246,7 @@ async function saveCompactionResponse(chatId, {
     await saveMessage(chatId, {
         role: "system",
         content: summary || "",
+        reasoning: reasoning || null,
         turn_type: "compaction_response",
         debug_data: { compaction: responseMeta },
     }, resInfo, null);
@@ -518,9 +526,15 @@ async function runCompactChat(chatId, { keepTokens, anchorTurnId = null, request
     // 2) Stream the summary. On failure the request row STAYS (orphan, retryable) — we
     //    surface the error and let the caller decide; applyCompaction ignores it.
     let summary;
+    let reasoning = "";
     try {
-        summary = await requestSummaryShrinking(promptShell, headMessages, expandedPrompt, (delta) => {
-            send("compaction_delta", { text: delta });
+        summary = await requestSummaryShrinking(promptShell, headMessages, expandedPrompt, (delta, kind) => {
+            if (kind === "reasoning") {
+                reasoning += delta;
+                send("compaction_reasoning", { text: delta });
+            } else {
+                send("compaction_delta", { text: delta });
+            }
         }, signal, (shrunk) => {
             // The provider refused the first size: record what was actually sent.
             setMessageDebugByTurn(chatId, req.request_turn_id, "compaction_request",
@@ -536,7 +550,7 @@ async function runCompactChat(chatId, { keepTokens, anchorTurnId = null, request
 
     // 3) Persist the RESPONSE parented on the request — summary + copied kept messages.
     const res = await saveCompactionResponse(chatId, {
-        summary, requestTurnId: req.request_turn_id, keptMessages, coveredTurnIds, keptTurnIds, model,
+        summary, reasoning, requestTurnId: req.request_turn_id, keptMessages, coveredTurnIds, keptTurnIds, model,
     });
 
     send("compaction_done", {
@@ -636,10 +650,13 @@ async function runRetryCompactionResponse(chatId, { requestTurnId, requestId = n
         });
     }
 
+    let reasoning = "";
     let summary;
     try {
-        summary = await requestSummary(expandedPrompt, (delta) => {
-            if (requestId) addToolEvent(requestId, { type: "compaction_delta", data: { text: delta } });
+        summary = await requestSummary(expandedPrompt, (delta, kind) => {
+            if (kind === "reasoning") reasoning += delta;
+            const type = kind === "reasoning" ? "compaction_reasoning" : "compaction_delta";
+            if (requestId) addToolEvent(requestId, { type, data: { text: delta } });
         }, signal);
         if (signal?.aborted) throw new Error("Stopped by user");
     } catch (err) {
@@ -652,7 +669,7 @@ async function runRetryCompactionResponse(chatId, { requestTurnId, requestId = n
     }
 
     const res = await saveCompactionResponse(chatId, {
-        summary, requestTurnId, keptMessages, coveredTurnIds, keptTurnIds, model,
+        summary, reasoning, requestTurnId, keptMessages, coveredTurnIds, keptTurnIds, model,
     });
 
     if (requestId) {
