@@ -13,6 +13,7 @@ const browserTool = require("./browserToolService");
 const shellService = require("./shellService");
 const projectService = require("./projectService");
 const { addToolEvent, initializeToolEvents } = require("./toolEventService");
+const { stepPromptTokens } = require("./contextUsageService");
 
 const { saveMessage, setMessageDebugByTurn, setLatestMessageDebug } = require("./messageRepository");
 const { getTurnInfo } = require("./turnService");
@@ -162,6 +163,50 @@ function cancelInFlightRequest(requestId) {
 
   // Build response debug entry for the turn_debug table.
   // This creates the structure that gets appended to the responses array.
+// Live context meter: after each model step, send the provider's exact prompt count on
+// the request's SSE channel. The client refreshes the meter from it as steps arrive.
+// Mid-turn auto-compaction. Compacts the saved history up to this turn's anchor, then
+// rebuilds the prompt as summary + kept tail + the in-flight messages still held in memory
+// (the current turn's tool calls/results are not saved until the round ends). Returns the
+// new messages array, or null when no compaction ran.
+async function maybeCompactMidTurn(chatId, messages, requestTurnId, requestId, res) {
+    const s = getCurrentSettings() || {};
+    if (s.autoCompactEnabled !== true) return null;
+    const { getContextUsage } = require('./contextUsageService');
+    const { compactChat, applyCompaction } = require('./compactionService');
+    const { getChatHistoryForAPI } = require('./messageRepository');
+    try {
+        const u = await getContextUsage(chatId);
+        if (!u || !u.window) return null;
+        const pct = Number.isFinite(s.autoCompactThresholdPct) ? s.autoCompactThresholdPct : 85;
+        const reserve = Number.isFinite(s.autoCompactMinReserveTokens) ? s.autoCompactMinReserveTokens : 16000;
+        const limit = Math.min(u.window * pct / 100, u.window - reserve);
+        if (!(u.used >= limit)) return null;
+
+        // Tool-round messages are saved as they are produced, so the saved history already
+        // holds everything the in-memory array does. Compact the full saved history and
+        // rebuild the prompt from it (the kept tail carries the recent rounds verbatim).
+        const result = await compactChat(chatId, { requestId });
+        if (!result || !result.ok) {
+            log(`[AUTO-COMPACT] Mid-turn compaction did not run (${result?.reason}).`);
+            return null;
+        }
+        const rebuilt = applyCompaction(getChatHistoryForAPI(chatId));
+        log(`[AUTO-COMPACT] Mid-turn compaction done; re-invoking model in the same turn.`);
+        writeSSEEvent(res, 'compaction', { status: 'done' });
+        return rebuilt;
+    } catch (err) {
+        log(`[AUTO-COMPACT] Mid-turn compaction failed: ${err.message}`);
+        return null;
+    }
+}
+
+function emitStepContextUsage(requestId, response) {
+    if (!requestId || !response) return;
+    const tokens = stepPromptTokens(response.usage, response.timings);
+    if (tokens > 0) addToolEvent(requestId, { type: 'context_usage', data: { tokens } });
+}
+
 function buildMessageDebugData({ requestId, chatId, turnId, parentTurnId, targetUrl, requestData, apiRes, unifiedResponse, rawResponseBody }) {
     const data = {
         requestId,
@@ -239,6 +284,13 @@ async function executeStreamingLoop(
         turnInfo = getTurnInfo(null);
     }
     turnInfo.turn_type = 'response';
+
+    // Mid-turn auto-compaction: if usage crossed the limit, continue this same turn on the
+    // compacted history (no synthetic user message).
+    const compactedMessages = await maybeCompactMidTurn(chatId, messages, requestTurnId, requestId, res);
+    if (compactedMessages) {
+        messages.splice(0, messages.length, ...compactedMessages);
+    }
 
     // Create unified request
     const unifiedRequest = responseAdapterFactory.createUnifiedRequest(messages, tools, currentSettings.modelName);
@@ -643,6 +695,7 @@ async function executeStreamingLoop(
                         rawResponseBody
                     });
                     const responseDebugEntry = { response: debugPayload.response };
+                    emitStepContextUsage(requestId, debugPayload.response);
                     const finalResponseMessage = {
                         role: "assistant",
                         content: unifiedResponse.content,
@@ -793,6 +846,7 @@ async function executeToolCallsAndContinue(
             rawResponseBody
         });
         responseDebugEntry = { response: debugPayload.response };
+        emitStepContextUsage(requestId, debugPayload.response);
     }
 
     // Validate tool calls before saving/executing: strip any whose arguments

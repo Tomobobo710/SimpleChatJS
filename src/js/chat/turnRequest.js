@@ -270,6 +270,11 @@ class TurnRequest {
             toolEventSource.onmessage = (event) => {
                 try {
                     const toolEvent = JSON.parse(event.data);
+                    // A model step finished: its exact prompt count is now known. Refresh the meter.
+                    if (toolEvent.type === 'context_usage') {
+                        if (window.refreshContextMeter) window.refreshContextMeter(this.chatId);
+                        return;
+                    }
                     processor.handleToolEvent(toolEvent);
                     watchNewJobs();
                     scheduleLiveRender();
@@ -539,6 +544,9 @@ class TurnRequest {
         const responseTurnInfo = savedResponseTurn
             ? { turn_id: savedResponseTurn.turn_id, parent_turn_id: savedResponseTurn.parent_turn_id }
             : null;
+
+        // The server's measured prompt usage for this turn exists only now; update the meter immediately.
+        if (window.refreshContextMeter) window.refreshContextMeter(this.chatId);
 
         return { requestTurnInfo, responseTurnInfo, requestId };
     }

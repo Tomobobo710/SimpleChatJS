@@ -131,19 +131,35 @@ function latestMeasuredUsage(chatId) {
     return null;
 }
 
-// chars/4 estimate of text in the messages after the measured point.
-function estimateSince(chatId, afterMessageId) {
-    const history = getChatHistoryForAPI(chatId) || [];
-    let chars = 0;
-    let started = afterMessageId == null;
-    for (const m of history) {
-        if (!started) {
-            if (m.id === afterMessageId) started = true;
+// Characters of text per message, in order, with ids.
+function charsPerMessage(chatId) {
+    return (getChatHistoryForAPI(chatId) || []).map(m => ({
+        id: m.id,
+        chars: String(m.content ?? "").length,
+    }));
+}
+
+// Estimate tokens of the messages after the measured point. `measuredTokens` is the
+// provider's exact count up to `afterMessageId`; its ratio to the chars/4 estimate of
+// the same messages calibrates the estimate for the newer ones (clamped 0.3-3.0).
+function estimateSince(chatId, afterMessageId, measuredTokens) {
+    const msgs = charsPerMessage(chatId);
+    let upToChars = 0;
+    let sinceChars = 0;
+    let seenMeasured = afterMessageId == null;
+    for (const m of msgs) {
+        if (seenMeasured) {
+            sinceChars += m.chars;
             continue;
         }
-        chars += String(m.content ?? "").length;
+        upToChars += m.chars;
+        if (m.id === afterMessageId) seenMeasured = true;
     }
-    return Math.ceil(chars / 4);
+    if (afterMessageId == null) return Math.ceil(sinceChars / 4);
+    const est = Math.ceil(upToChars / 4);
+    let ratio = est > 0 && measuredTokens > 0 ? measuredTokens / est : 1;
+    if (!(ratio >= 0.3 && ratio <= 3.0)) ratio = 1;
+    return Math.round(Math.ceil(sinceChars / 4) * ratio);
 }
 
 async function getContextUsage(chatId) {
@@ -162,7 +178,7 @@ async function getContextUsage(chatId) {
     }
 
     const measuredTokens = measured ? measured.tokens : 0;
-    const estimated = estimateSince(chatId, measured ? measured.messageId : null);
+    const estimated = estimateSince(chatId, measured ? measured.messageId : null, measuredTokens);
     const used = measuredTokens + estimated;
     const percent = window > 0 ? Math.min(100, Math.round((used / window) * 1000) / 10) : null;
 
@@ -192,4 +208,12 @@ async function llamaReasoningEffortLevels(apiUrl) {
     }
 }
 
-module.exports = { getContextUsage, detectWindow, overflowPromptTokens, llamaReasoningEffortLevels };
+// Exact prompt tokens of one model step, from its usage (OpenAI-style) or llama-server
+// timings. Returns 0 when the provider reported nothing for this step.
+function stepPromptTokens(usage, timings) {
+    if (usage) return Number(usage.prompt_tokens) || 0;
+    if (timings) return (Number(timings.prompt_n) || 0) + (Number(timings.cache_n) || 0);
+    return 0;
+}
+
+module.exports = { getContextUsage, detectWindow, overflowPromptTokens, llamaReasoningEffortLevels, stepPromptTokens };
