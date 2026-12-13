@@ -65,19 +65,9 @@ function getDefaultProfileSettings() {
         showSystemBlocks: true,
         
         logLevel: 'INFO',
-        enableThinkingAnthropic: true,
-        thinkingModeAnthropic: 'adaptive',
-        thinkingEffortAnthropic: 'medium',
-        thinkingBudgetAnthropic: 8192,
-        enableThinkingGoogle: true,
-        thinkingModeGoogle: 'thinkingBudget',
-        thinkingBudgetGoogle: -1,
-        thinkingLevelGoogle: 'medium',
         includeThoughtsGoogle: true,
-        enableThinkingOpenAI: false,
-        reasoningEffortOpenAI: 'medium',
-        enableThinkingLlama: false,
-        thinkingBudgetLlama: -1,
+        // Per-model last-used effort from the input-area select: { [modelName]: effort }
+        modelEffort: {},
         reasoningFormatLlama: 'auto',
         enableSystemPrompt: true,
         systemPrompt: DEFAULT_SYSTEM_PROMPT,
@@ -288,13 +278,26 @@ function deleteProfile(profileName) {
 }
 
 // Update active profile settings
+// Remember the effort chosen for one model in the active profile (userdata/profiles.json).
+function setModelEffort(modelName, effort) {
+    const profilesData = loadProfiles();
+    const profile = profilesData.profiles[profilesData.activeProfile];
+    if (!profile) return { success: false, error: 'No active profile' };
+    profile.modelEffort = { ...(profile.modelEffort || {}), [modelName]: effort };
+    const result = saveProfiles(profilesData);
+    if (result.success) currentSettings.modelEffort = profile.modelEffort;
+    return result;
+}
+
 function updateActiveProfile(settings) {
     try {
         const profilesData = loadProfiles();
         const activeProfileName = profilesData.activeProfile;
         
-        // Update the active profile
-        profilesData.profiles[activeProfileName] = { ...settings };
+        // Update the active profile. modelEffort is owned by the input-area select
+        // (setModelEffort), not the Settings form, so keep whatever is already stored.
+        const existing = profilesData.profiles[activeProfileName] || {};
+        profilesData.profiles[activeProfileName] = { ...settings, modelEffort: existing.modelEffort || {} };
         
         const result = saveProfiles(profilesData);
         
@@ -356,6 +359,7 @@ module.exports = {
     saveAsProfile,
     deleteProfile,
     updateActiveProfile,
+    setModelEffort,
     
     // Constants
     DEFAULT_SYSTEM_PROMPT,

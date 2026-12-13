@@ -16,3 +16,14 @@
 @import "context-usage.css";
 @import "jobs-panel.css";
 
+/* Per-prompt thinking effort select (input action bar) */
+.effort-select-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.85em;
+    opacity: 0.85;
+}
+.effort-select {
+    padding: 4px 6px;
+}

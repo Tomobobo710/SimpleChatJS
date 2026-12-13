@@ -20,6 +20,8 @@ function saveUiState(data) {
 const { 
     getActiveProfileSettings,
     updateActiveProfile,
+    setModelEffort,
+    getCurrentSettings,
     loadProfiles, 
     switchProfile, 
     saveAsProfile, 
@@ -28,7 +30,9 @@ const {
 const { log } = require('../utils/logger');
 const { 
     buildModelsRequestOptions, 
-    buildTestConnectionRequestOptions 
+    buildTestConnectionRequestOptions,
+    detectProvider,
+    refreshLlamaServerDetection
 } = require('../adapters/providerRegistry');
 
 const router = express.Router();
@@ -55,6 +59,43 @@ router.post('/settings', (req, res) => {
     } catch (error) {
         res.status(500).json({ error: error.message });
     }
+});
+
+// Reasoning effort levels the active llama-server model declares (empty when none)
+router.get('/settings/llama-effort-levels', async (req, res) => {
+    const { llamaReasoningEffortLevels } = require('../services/contextUsageService');
+    const levels = await llamaReasoningEffortLevels(getCurrentSettings().apiUrl);
+    res.json({ levels });
+});
+
+// Provider the chat path will actually use for the current settings (same detection, incl. /props probe)
+router.get('/settings/resolved-provider', async (req, res) => {
+    const settings = getCurrentSettings();
+    await refreshLlamaServerDetection(settings.apiUrl);
+    const provider = detectProvider(settings);
+    res.json({ provider: provider ? provider.id : null });
+});
+
+// Declared effort levels for a catalog-backed provider's model (models.dev reasoning_options)
+router.get('/settings/model-effort-levels', async (req, res) => {
+    const { provider, model } = req.query;
+    if (!provider || !model) {
+        return res.status(400).json({ error: 'provider and model are required' });
+    }
+    const { reasoningFor } = require('../services/modelCatalogService');
+    const info = await reasoningFor(String(provider), String(model));
+    res.json({ found: info !== null, ...(info || { supported: false, toggle: false, levels: [] }) });
+});
+
+// Remember the input-area effort for one model (stored in userdata/profiles.json)
+router.post('/settings/model-effort', (req, res) => {
+    const { modelName, effort } = req.body || {};
+    if (!modelName || typeof effort !== 'string') {
+        return res.status(400).json({ error: 'modelName and effort are required' });
+    }
+    const result = setModelEffort(modelName, effort);
+    if (result.success) res.json({ success: true });
+    else res.status(500).json({ error: result.error });
 });
 
 // Models endpoint - proxy to avoid CORS

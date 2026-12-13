@@ -130,19 +130,16 @@ class AnthropicAdapter extends BaseResponseAdapter {
             }));
         }
         
-        // Add thinking mode if enabled
-        if (settings.enableThinkingAnthropic === true) {
-            const mode = settings.thinkingModeAnthropic || 'adaptive';
-            if (mode === 'budget_tokens') {
-                const budget = Math.max(1024, Math.min(32000, parseInt(settings.thinkingBudgetAnthropic) || 8192));
-                request.thinking = { type: 'enabled', budget_tokens: budget };
-            } else if (mode === 'effort') {
-                request.thinking = { type: 'adaptive' };
-                request.effort = settings.thinkingEffortAnthropic || 'medium';
-            } else {
-                // adaptive (default)
-                request.thinking = { type: 'adaptive' };
-            }
+        // Thinking effort. 'default' sends nothing (the model's own default applies).
+        // 'off' sends thinking.disabled; the API rejects it on models that always think.
+        // Other levels use adaptive thinking with output_config.effort. budget_tokens is
+        // deprecated and rejected by current models, so it is not sent.
+        const effort = settings.thinkingEffort || 'default';
+        if (effort === 'off') {
+            request.thinking = { type: 'disabled' };
+        } else if (effort !== 'default') {
+            request.thinking = { type: 'adaptive', display: 'summarized' };
+            request.output_config = { effort };
         }
         
         return request;

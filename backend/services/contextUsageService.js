@@ -176,4 +176,20 @@ async function getContextUsage(chatId) {
     };
 }
 
-module.exports = { getContextUsage, detectWindow, overflowPromptTokens };
+// Reasoning effort levels the llama-server chat template accepts (from /props
+// chat_template_caps.reasoning_effort_levels). Empty when the template declares none.
+async function llamaReasoningEffortLevels(apiUrl) {
+    const root = serverRoot(apiUrl);
+    if (!root || !/^https?:\/\//i.test(root)) return [];
+    try {
+        const res = await fetch(`${root}/props`, { signal: AbortSignal.timeout(1500) });
+        if (!res.ok) return [];
+        const body = await res.json();
+        const levels = body?.chat_template_caps?.reasoning_effort_levels;
+        return Array.isArray(levels) ? levels.filter(l => typeof l === 'string') : [];
+    } catch (_) {
+        return [];
+    }
+}
+
+module.exports = { getContextUsage, detectWindow, overflowPromptTokens, llamaReasoningEffortLevels };

@@ -243,8 +243,15 @@ async function executeStreamingLoop(
     // Create unified request
     const unifiedRequest = responseAdapterFactory.createUnifiedRequest(messages, tools, currentSettings.modelName);
 
+    // llama-server: pass the template's declared effort levels so the adapter only
+    // sends reasoning_effort for levels the model accepts.
+    let requestSettings = currentSettings;
+    // Per-prompt effort from the input-area select (sent with each request, never saved in Settings).
+    const thinkingEffort = req.body?.effort || 'default';
+    requestSettings = { ...currentSettings, thinkingEffort };
+
     // Convert to provider-specific format (settings injected for thinking, etc.)
-    const requestData = adapter.convertRequest(unifiedRequest, currentSettings);
+    const requestData = adapter.convertRequest(unifiedRequest, requestSettings);
 
     // Build the 3-step request sequence for the request debug panel
     const requestSequence = [
@@ -342,8 +349,8 @@ async function executeStreamingLoop(
 
     // Build thinking config for adapters that need it during streaming
     const thinkingConfig = {
-        anthropic: { enabled: currentSettings.enableThinkingAnthropic === true, budget: currentSettings.thinkingBudgetAnthropic },
-        google: { enabled: currentSettings.enableThinkingGoogle !== false, budget: currentSettings.thinkingBudgetGoogle }
+        anthropic: { enabled: thinkingEffort !== 'off' },
+        google: { enabled: thinkingEffort !== 'off' }
     };
     const context = adapter.createContext(currentSettings.modelName, thinkingConfig[adapter.providerName]);
 

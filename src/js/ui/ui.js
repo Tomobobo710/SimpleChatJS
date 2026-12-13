@@ -106,6 +106,7 @@ function initializeElements() {
 
 // Setup event listeners
 function setupEventListeners() {
+    if (window.setupPromptEffortSelect) window.setupPromptEffortSelect();
     // Send / Stop / Steer — the button's class reflects its current state.
     const dispatchSendButton = () => {
         if (sendBtn.classList.contains("btn-steer")) {
@@ -227,6 +228,7 @@ function setupEventListeners() {
                 const settings = loadSettings();
                 settings.modelName = mainModelSelect.value;
                 window.setCachedSettings(settings);
+                if (window.refreshPromptEffort) window.refreshPromptEffort(settings);
                 
                 // Save to backend
                 try {

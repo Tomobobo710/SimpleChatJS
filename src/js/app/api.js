@@ -46,7 +46,8 @@ function initiateMessageRequest(
             request_id: generatedRequestId,
             parent_turn_id: parentTurnId,
             turn_id: turnId,
-            history_anchor_turn_id: historyAnchorTurnId
+            history_anchor_turn_id: historyAnchorTurnId,
+            effort: window.getPromptEffort ? window.getPromptEffort() : 'default'
         };
 
         // Create abort controller for this request

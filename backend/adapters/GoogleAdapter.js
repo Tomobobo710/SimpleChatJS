@@ -82,34 +82,16 @@ class GoogleAdapter extends BaseResponseAdapter {
             ...(geminiTools.length > 0 ? { tools: geminiTools } : {})
         };
 
-        // Add thinking config if enabled
-        if (settings.enableThinkingGoogle !== false) {
-            const googleMode = settings.thinkingModeGoogle || 'thinkingBudget';
-            const includeThoughts = settings.includeThoughtsGoogle !== false;
-
-            if (googleMode === 'thinkingLevel') {
-                request.generationConfig = {
-                    thinkingConfig: {
-                        thinkingLevel: settings.thinkingLevelGoogle || 'medium',
-                        includeThoughts
-                    }
-                };
-            } else {
-                // thinkingBudget mode (Gemini 2.5)
-                const rawBudget = settings.thinkingBudgetGoogle;
-                const thinkingBudget = rawBudget === -1 || rawBudget === '-1'
-                    ? -1
-                    : Math.max(0, Math.min(32768, parseInt(rawBudget) || 8192));
-
-                if (thinkingBudget !== 0) {
-                    request.generationConfig = {
-                        thinkingConfig: { includeThoughts }
-                    };
-                    if (thinkingBudget !== -1) {
-                        request.generationConfig.thinkingConfig.thinkingBudget = thinkingBudget;
-                    }
-                }
-            }
+        // Thinking effort, matching OpenCode's generate-content protocol.
+        // 'default' sends nothing. 'off' sends thinkingBudget 0 (thinking disabled).
+        // Other levels send thinkingLevel. thinkingBudget and thinkingLevel are never
+        // sent together.
+        const includeThoughts = settings.includeThoughtsGoogle !== false;
+        const effort = settings.thinkingEffort || 'default';
+        if (effort === 'off') {
+            request.generationConfig = { thinkingConfig: { thinkingBudget: 0, includeThoughts: false } };
+        } else if (effort !== 'default') {
+            request.generationConfig = { thinkingConfig: { thinkingLevel: effort.toUpperCase(), includeThoughts } };
         }
         
         // Add system instruction if present
@@ -206,7 +188,7 @@ class GoogleAdapter extends BaseResponseAdapter {
 
                     for (const part of parts) {
                         if (part.text) {
-                            if (tc.enabled && tc.budget !== 0 && part.thought) {
+                            if (tc.enabled && part.thought) {
                                 const lines = part.text.split('\n');
                                 const detailedThoughts = lines.slice(2).join('\n').trim();
                                 if (detailedThoughts) {

@@ -47,9 +47,12 @@ class OpenAIAdapter extends BaseResponseAdapter {
             ...(unifiedRequest.tools?.length ? { tools: unifiedRequest.tools } : {})
         };
 
-        // Add reasoning_effort for literal OpenAI adapter when enabled
-        if (settings.adapterType === 'openai' && settings.enableThinkingOpenAI === true) {
-            request.reasoning_effort = settings.reasoningEffortOpenAI || 'medium';
+        // Per-prompt effort. Default sends nothing; Off sends "none" (no reasoning).
+        const effort = settings.thinkingEffort || 'default';
+        if (effort === 'off') {
+            request.reasoning_effort = 'none';
+        } else if (effort !== 'default') {
+            request.reasoning_effort = effort;
         }
 
         return request;

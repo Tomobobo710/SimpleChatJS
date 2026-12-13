@@ -2,7 +2,7 @@
  * LlamaServerAdapter
  *
  * Extends the OpenAI-compatible wire format with llama-server native extras:
- * - thinking_budget_tokens + reasoning_format in requests
+ * - reasoning_format in requests
  * - reasoning_content in streaming deltas
  * - timings (tokens/sec, prompt speed) in the final chunk
  */
@@ -35,11 +35,15 @@ class LlamaServerAdapter extends OpenAIAdapter {
         // footer during the prompt-eval phase, before generation starts.
         request.return_progress = true;
 
-        // Add llama-server thinking params
-        if (settings.enableThinkingLlama) {
-            const budget = settings.thinkingBudgetLlama;
-            const budgetVal = budget === undefined || budget === null ? -1 : parseInt(budget);
-            request.thinking_budget_tokens = budgetVal;
+        // Thinking effort. 'default' sends nothing. 'off' disables thinking through
+        // the template. Any other value is a level the model declares in /props
+        // reasoning_effort_levels; the UI only offers those, so it goes straight to
+        // reasoning_effort.
+        const effort = settings.thinkingEffort || 'default';
+        if (effort === 'off') {
+            request.chat_template_kwargs = { enable_thinking: false };
+        } else if (effort !== 'default') {
+            request.reasoning_effort = effort;
         }
 
         if (settings.reasoningFormatLlama && settings.reasoningFormatLlama !== 'auto') {
