@@ -100,7 +100,7 @@ async function renderPromptEffortSelect(settings) {
         }
     }
     select.dataset.hasLevels = String(levels.length > 0);
-    select.innerHTML = options.map(([v, label]) => `<option value="${v}">${label}</option>`).join('');
+    select.innerHTML = options.map(([v, label]) => `<option value="${v}">Effort: ${label}</option>`).join('');
     select.value = saved;
     select.disabled = !settings.modelName;
     select.title = `Thinking effort for ${settings.modelName || 'this model'} (remembered per model)`;

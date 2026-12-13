@@ -107,7 +107,11 @@ router.post('/models', async (req, res) => {
             return res.status(400).json({ error: 'API URL is required' });
         }
         
-        const options = buildModelsRequestOptions({ apiUrl, apiKey });
+        // 'auto' needs the llama-server probe before the provider can be resolved, and an
+        // explicitly chosen adapter must be honoured.
+        await refreshLlamaServerDetection(apiUrl);
+        const adapterType = req.body.adapterType || getCurrentSettings().adapterType;
+        const options = buildModelsRequestOptions({ apiUrl, apiKey, adapterType });
         
         const httpModule = req.body.apiUrl.startsWith('https:') 
             ? https 

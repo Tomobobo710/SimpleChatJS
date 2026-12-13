@@ -124,7 +124,8 @@ class StreamManager {
     refreshSendButton() {
         if (typeof setLoading !== "function") return;
         const streaming = this.activeStreamState.has(currentChatId);
-        const hasContent = typeof messageInputHasContent === "function" ? messageInputHasContent() : false;
+        // A compaction cannot be steered, so its button stays Stop.
+        const hasContent = !this.activeStreamState.get(currentChatId)?.compaction && typeof messageInputHasContent === "function" ? messageInputHasContent() : false;
         setLoading(streaming, hasContent);
         // Grey out the regenerate actions (Retry / Edit & Retry) on the viewed
         // chat's turns while it streams — they'd start a competing turn (clicks
@@ -148,7 +149,8 @@ class StreamManager {
 
     reconnectStreaming(chatId) {
         const ss = this.activeStreamState.get(chatId);
-        if (!ss) return;
+        // A /compact run has nothing to re-attach; the saved blocks are already drawn.
+        if (!ss || ss.compaction) return;
 
         // Only reconnect if the stream's request turn is still in the DOM
         // after loadChatHistory re-rendered. If the turn was pruned (branch

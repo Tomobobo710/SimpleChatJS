@@ -1,11 +1,13 @@
-// Context usage: how full the active model's context window is for a chat.
+// Context usage: how full the active model's context window is on one branch of a chat.
 //
-// used   = last measured prompt+completion tokens (from the newest assistant response
-//          that reported usage) + a chars/4 estimate for messages added after it.
-// window = llama-server /props n_ctx (auto), else contextWindowOverride (fallback).
+// used      = provider-reported prompt + completion tokens of the latest model step on the
+//             branch, after its last compaction. When there is none yet, a chars/4 estimate
+//             (measured: false).
+// projected = used + an estimate of the messages after that step. For compaction triggers.
+// window    = the provider's reported limit, else contextWindowOverride.
 
 const { db } = require("../config/database");
-const { getCurrentSettings } = require("./settingsService");
+const { getCurrentSettings, numberSetting } = require("./settingsService");
 const { getChatHistoryForAPI } = require("./messageRepository");
 
 const windowCache = new Map(); // base URL root -> n_ctx (number)
@@ -75,121 +77,73 @@ async function detectWindow(apiUrl, settings = {}) {
     }
 }
 
-// Prompt size from an exceed_context_size_error row, or 0.
-function overflowPromptTokens(debugData) {
+// Prompt and completion tokens of one model step, from OpenAI-style usage or llama-server
+// timings. Null when the provider reported no prompt size.
+function stepTokens(usage, timings) {
+    let prompt = Number(usage?.prompt_tokens) || 0;
+    let completion = Number(usage?.completion_tokens) || 0;
+    if (!prompt && timings) {
+        prompt = (Number(timings.prompt_n) || 0) + (Number(timings.cache_n) || 0);
+        completion = Number(timings.predicted_n) || 0;
+    }
+    return prompt > 0 ? { prompt, completion } : null;
+}
+
+// Rough size of messages the provider has not counted: text and tool calls at ~4 chars per
+// token. Image parts are not counted.
+function estimateTokens(messages) {
+    let chars = 0;
+    for (const m of messages) {
+        if (Array.isArray(m.content)) {
+            for (const part of m.content) chars += String(part?.text ?? "").length;
+        } else {
+            chars += String(m.content ?? "").length;
+        }
+        if (m.tool_calls) {
+            chars += (typeof m.tool_calls === "string" ? m.tool_calls : JSON.stringify(m.tool_calls)).length;
+        }
+    }
+    return Math.ceil(chars / numberSetting("charsPerToken"));
+}
+
+function measuredTokens(messageId) {
+    const row = db.prepare("SELECT debug_data FROM messages WHERE id = ?").get(messageId);
+    if (!row?.debug_data) return null;
     try {
-        const d = JSON.parse(debugData);
-        const raw = d?.response?.rawBody;
-        if (!raw) return 0;
-        const err = JSON.parse(raw)?.error;
-        if (err?.type !== "exceed_context_size_error") return 0;
-        return Number(err.n_prompt_tokens) || 0;
+        const response = JSON.parse(row.debug_data)?.response;
+        return stepTokens(response?.usage, response?.timings);
     } catch (_) {
-        return 0;
+        return null;
     }
 }
 
-// Latest measured prompt+completion tokens, and the message index it covers.
-function latestMeasuredUsage(chatId) {
-    const rows = db
-        .prepare("SELECT id, role, debug_data FROM messages WHERE chat_id = ? ORDER BY id DESC")
-        .all(chatId);
-    for (const row of rows) {
-        if (row.role !== "assistant" || !row.debug_data) continue;
-        let usage = null;
-        try {
-            const d = JSON.parse(row.debug_data);
-            usage = d?.response?.usage || null;
-            // llama-server sends no OpenAI `usage`, only `timings`: prompt_n is the
-            // prompt tokens evaluated this turn, cache_n the prompt tokens reused from
-            // the KV cache (also part of the context), predicted_n the generated tokens.
-            if (!usage && d?.response?.timings) {
-                const t = d.response.timings;
-                usage = {
-                    prompt_tokens: (Number(t.prompt_n) || 0) + (Number(t.cache_n) || 0),
-                    completion_tokens: t.predicted_n,
-                };
-            }
-        } catch (_) {
-            continue;
-        }
-        if (!usage) {
-            // Overflow rejection: llama-server reports the prompt size it refused
-            // (n_prompt_tokens). That is the true context size of the failed request.
-            const overflow = overflowPromptTokens(row.debug_data);
-            if (overflow > 0) return { tokens: overflow, messageId: row.id };
-            continue;
-        }
-        const prompt = Number(usage.prompt_tokens) || 0;
-        const completion = Number(usage.completion_tokens) || 0;
-        // Measured usage counts as the prompt size for the next turn (the response
-        // becomes part of the prompt).
-        if (prompt + completion > 0) {
-            return { tokens: prompt + completion, messageId: row.id };
-        }
+// Usage of the branch ending at `anchorTurnId` (default: the turn of the newest message).
+function branchUsage(chatId, anchorTurnId = null) {
+    const { applyCompaction } = require("./compactionService");
+    const anchor = anchorTurnId
+        || db.prepare("SELECT turn_id FROM messages WHERE chat_id = ? ORDER BY id DESC LIMIT 1").get(chatId)?.turn_id;
+    if (!anchor) return { used: 0, projected: 0, measured: false };
+
+    const history = getChatHistoryForAPI(chatId, anchor);
+    const boundary = history.findLastIndex((m) => m.turn_type === "compaction_response");
+    for (let i = history.length - 1; i > boundary; i--) {
+        if (history[i].role !== "assistant") continue;
+        const tokens = measuredTokens(history[i].id);
+        if (!tokens) continue;
+        const used = tokens.prompt + tokens.completion;
+        return { used, projected: used + estimateTokens(history.slice(i + 1)), measured: true };
     }
-    return null;
+    const estimate = estimateTokens(applyCompaction(history));
+    return { used: estimate, projected: estimate, measured: false };
 }
 
-// Characters of text per message, in order, with ids.
-function charsPerMessage(chatId) {
-    return (getChatHistoryForAPI(chatId) || []).map(m => ({
-        id: m.id,
-        chars: String(m.content ?? "").length,
-    }));
-}
-
-// Estimate tokens of the messages after the measured point. `measuredTokens` is the
-// provider's exact count up to `afterMessageId`; its ratio to the chars/4 estimate of
-// the same messages calibrates the estimate for the newer ones (clamped 0.3-3.0).
-function estimateSince(chatId, afterMessageId, measuredTokens) {
-    const msgs = charsPerMessage(chatId);
-    let upToChars = 0;
-    let sinceChars = 0;
-    let seenMeasured = afterMessageId == null;
-    for (const m of msgs) {
-        if (seenMeasured) {
-            sinceChars += m.chars;
-            continue;
-        }
-        upToChars += m.chars;
-        if (m.id === afterMessageId) seenMeasured = true;
-    }
-    if (afterMessageId == null) return Math.ceil(sinceChars / 4);
-    const est = Math.ceil(upToChars / 4);
-    let ratio = est > 0 && measuredTokens > 0 ? measuredTokens / est : 1;
-    if (!(ratio >= 0.3 && ratio <= 3.0)) ratio = 1;
-    return Math.round(Math.ceil(sinceChars / 4) * ratio);
-}
-
-async function getContextUsage(chatId) {
+async function getContextUsage(chatId, anchorTurnId = null) {
     const settings = getCurrentSettings() || {};
-    const measured = latestMeasuredUsage(chatId);
-
-    let window = 0;
-    let source = "unknown";
-    const detected = await detectWindow(settings.apiUrl, settings);
-    if (detected) {
-        window = detected;
-        source = "detected";
-    } else if (Number(settings.contextWindowOverride) > 0) {
-        window = Number(settings.contextWindowOverride);
-        source = "override";
-    }
-
-    const measuredTokens = measured ? measured.tokens : 0;
-    const estimated = estimateSince(chatId, measured ? measured.messageId : null, measuredTokens);
-    const used = measuredTokens + estimated;
-    const percent = window > 0 ? Math.min(100, Math.round((used / window) * 1000) / 10) : null;
-
-    return {
-        used,
-        window: window || null,
-        percent,
-        source,
-        measured: !!measured,
-        estimated
-    };
+    const window = (await detectWindow(settings.apiUrl, settings))
+        || Number(settings.contextWindowOverride) || null;
+    const usage = branchUsage(chatId, anchorTurnId);
+    const percent = window ? Math.min(100, Math.round((usage.used / window) * 1000) / 10) : null;
+    return { ...usage, window, percent };
 }
 
 // Reasoning effort levels the llama-server chat template accepts (from /props
@@ -208,12 +162,4 @@ async function llamaReasoningEffortLevels(apiUrl) {
     }
 }
 
-// Exact prompt tokens of one model step, from its usage (OpenAI-style) or llama-server
-// timings. Returns 0 when the provider reported nothing for this step.
-function stepPromptTokens(usage, timings) {
-    if (usage) return Number(usage.prompt_tokens) || 0;
-    if (timings) return (Number(timings.prompt_n) || 0) + (Number(timings.cache_n) || 0);
-    return 0;
-}
-
-module.exports = { getContextUsage, detectWindow, overflowPromptTokens, llamaReasoningEffortLevels, stepPromptTokens };
+module.exports = { getContextUsage, detectWindow, llamaReasoningEffortLevels, stepTokens };

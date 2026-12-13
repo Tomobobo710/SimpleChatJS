@@ -161,13 +161,13 @@ class TurnRequest {
 
     async stream({ fetchPromise, requestId, requestTurnInfo, container, expectedParentTurnId, abortController }) {
         const activeChatId = currentChatId;
-        const processor = new StreamingMessageProcessor();
+        let processor = new StreamingMessageProcessor();
         // Live stream (not a reload/replay) — lets the shell console linger a few
         // seconds after a command finishes before auto-collapsing.
         processor._live = true;
-        const tempContainer = document.createElement("div");
+        let tempContainer = document.createElement("div");
         tempContainer.className = "live-stream-container";
-        const liveRenderer = new ChatRenderer(tempContainer);
+        let liveRenderer = new ChatRenderer(tempContainer);
 
         const responseTurnDiv = document.createElement("div");
         responseTurnDiv.className = "turn response-turn";
@@ -264,15 +264,64 @@ class TurnRequest {
             }
         };
 
+        // Mid-response compaction. The response so far is sealed as its own turn, the
+        // compaction request/response blocks render as they do for /compact, and the
+        // response carries on in a new block below them.
+        let compactedMidTurn = false;
+        let resumeSteers = null;
+        let liveCompaction = null;
+        let segmentTurn = null; // identity of the block currently streaming
+
+        const startCompactionBlocks = (startData) => {
+            compactedMidTurn = true;
+            const sealed = segmentTurn || savedResponseTurn;
+            // Steers must hang off the continuation turn, which has no id yet.
+            streamEntry.responseTurnId = null;
+            streamEntry.responseTurnIdPromise = new Promise((resolve) => {
+                resumeSteers = (turnId = sealed?.turn_id || null) => {
+                    streamEntry.responseTurnId = turnId;
+                    resolve(turnId);
+                };
+            });
+            flushLiveRender();
+            responseTurnDiv.remove();
+            if (currentChatId !== activeChatId) return;
+            chatRenderer.renderTurn(RenderableTurnObject.fromStreamingProcessor({
+                processor, turnId: sealed?.turn_id || null, parentTurnId: sealed?.parent_turn_id || null,
+                responseDebugData: collectedResponseDebug.length ? [...collectedResponseDebug] : null,
+                turnMessages: processor.getToolMessages(), dropdownStates: {}, debugComplete: true
+            }), true);
+            chatRenderer.renderLiveCompactionRequest(startData);
+            liveCompaction = chatRenderer.startCompactionStream({ parentTurnId: startData.request_turn_id });
+        };
+
+        const startContinuation = (turn) => {
+            segmentTurn = turn;
+            if (resumeSteers) resumeSteers(turn.turn_id);
+            resumeSteers = null;
+            processor = new StreamingMessageProcessor();
+            processor._live = true;
+            tempContainer = document.createElement("div");
+            tempContainer.className = "live-stream-container";
+            liveRenderer = new ChatRenderer(tempContainer);
+            collectedResponseDebug.length = 0;
+            cumulativeTokens = 0;
+            lastPredictedN = 0;
+            liveFooter.style.visibility = "hidden";
+            responseTurnDiv.replaceChildren(tempContainer, liveFooter);
+            Object.assign(streamEntry, { processor, tempContainer, liveRenderer });
+            if (currentChatId === activeChatId) container.appendChild(responseTurnDiv);
+        };
+
         let toolEventSource = null;
         try {
             toolEventSource = new EventSource(`${window.location.origin}/api/tools/${requestId}`);
             toolEventSource.onmessage = (event) => {
                 try {
                     const toolEvent = JSON.parse(event.data);
-                    // A model step finished: its exact prompt count is now known. Refresh the meter.
+                    // A model step finished: its token count is now known.
                     if (toolEvent.type === 'context_usage') {
-                        if (window.refreshContextMeter) window.refreshContextMeter(this.chatId);
+                        if (window.setContextMeter) window.setContextMeter(this.chatId, toolEvent.data.used);
                         return;
                     }
                     processor.handleToolEvent(toolEvent);
@@ -378,6 +427,9 @@ class TurnRequest {
                             // Generation phase: show token count + speeds.
                             if (d.timings) {
                                 const t = d.timings;
+                                if (t.prompt_n != null && window.setContextMeter) {
+                                    window.setContextMeter(this.chatId, t.prompt_n + (t.cache_n || 0) + (t.predicted_n || 0));
+                                }
                                 // Detect round reset: predicted_n drops below
                                 // the last value when a new generation round starts.
                                 if (t.predicted_n != null && t.predicted_n < lastPredictedN) {
@@ -398,6 +450,16 @@ class TurnRequest {
                             }
                             break;
                         }
+                        case 'compaction_start': startCompactionBlocks(event.data); break;
+                        case 'compaction_delta': liveCompaction?.appendSummary(event.data.text || ""); break;
+                        case 'compaction_done': liveCompaction?.finalize(event.data); break;
+                        case 'compaction_failed':
+                            // The response carries on in the same turn; the reload at the
+                            // end shows the kept (retryable) request.
+                            liveCompaction?.fail(event.data.message);
+                            startContinuation(segmentTurn || savedResponseTurn);
+                            break;
+                        case 'turn_continued': startContinuation(event.data); break;
                         case 'done': processor.finalize(event.data); break;
                     }
                     scheduleLiveRender();
@@ -437,10 +499,27 @@ class TurnRequest {
                 turnMessages: processor.getToolMessages(), dropdownStates, debugComplete: true
             });
 
-            if (currentChatId === activeChatId) chatRenderer.renderTurn(rto, true);
+            if (resumeSteers) resumeSteers();
+            if (currentChatId === activeChatId) {
+                // A mid-response compaction split this into several turns: draw them as saved.
+                if (compactedMidTurn) await loadChatHistory(activeChatId);
+                else chatRenderer.renderTurn(rto, true);
+            }
 
             return { savedResponseTurn, responseDebugData, processor, chatId: activeChatId };
         } catch (error) {
+            // After a mid-response compaction the chat already holds several turns, so
+            // redraw what was saved instead of rebuilding one turn from the stream.
+            if (compactedMidTurn && !errorAlreadyHandled) {
+                if (resumeSteers) resumeSteers();
+                if (toolEventSource) toolEventSource.close();
+                streamManager.unregister(activeChatId);
+                streamEntry.tempContainer.remove();
+                responseTurnDiv.remove();
+                if (currentChatId === activeChatId) await loadChatHistory(activeChatId);
+                if (error.name === 'AbortError') return { savedResponseTurn, responseDebugData: null, processor, chatId: activeChatId };
+                throw error;
+            }
             if (!errorAlreadyHandled) {
                 announce(streamEntry.responseTurnId);
                 if (toolEventSource) toolEventSource.close();
@@ -545,7 +624,7 @@ class TurnRequest {
             ? { turn_id: savedResponseTurn.turn_id, parent_turn_id: savedResponseTurn.parent_turn_id }
             : null;
 
-        // The server's measured prompt usage for this turn exists only now; update the meter immediately.
+        // Re-read the saved count now that the turn is persisted.
         if (window.refreshContextMeter) window.refreshContextMeter(this.chatId);
 
         return { requestTurnInfo, responseTurnInfo, requestId };

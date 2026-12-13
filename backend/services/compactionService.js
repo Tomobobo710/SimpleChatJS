@@ -18,8 +18,8 @@
 const https = require("https");
 const http = require("http");
 const { log } = require("../utils/logger");
-const { getCurrentSettings, DEFAULT_COMPACTION_TEMPLATE } = require("./settingsService");
-const { saveMessage, getChatHistoryForAPI } = require("./messageRepository");
+const { getCurrentSettings, numberSetting, DEFAULT_COMPACTION_TEMPLATE } = require("./settingsService");
+const { saveMessage, getChatHistoryForAPI, setMessageDebugByTurn } = require("./messageRepository");
 const { getTurnInfo, getAncestorTurnIds } = require("./turnService");
 const responseAdapterFactory = require("../adapters/ResponseAdapterFactory");
 const { refreshLlamaServerDetection } = require("../adapters/providerRegistry");
@@ -27,9 +27,8 @@ const UnifiedResponse = require("../adapters/UnifiedResponse");
 const { addToolEvent } = require("./toolEventService");
 
 
-const TOOL_OUTPUT_MAX_CHARS = 2000;
-
-function truncate(str, max = TOOL_OUTPUT_MAX_CHARS) {
+// Only for error text in messages and logs.
+function truncate(str, max) {
     if (typeof str !== "string") str = JSON.stringify(str ?? "");
     return str.length <= max ? str : str.slice(0, max) + "\n[truncated]";
 }
@@ -49,17 +48,17 @@ function serializeMessage(msg) {
 
     if (msg.role === "user") return `[User]: ${textOf(msg.content)}`;
     if (msg.role === "system") return `[System]: ${textOf(msg.content)}`;
-    if (msg.role === "tool") return `[Tool result]: ${truncate(textOf(msg.content))}`;
+    if (msg.role === "tool") return `[Tool result]: ${textOf(msg.content)}`;
     if (msg.role === "assistant") {
         const parts = [];
         const text = textOf(msg.content);
         if (text) parts.push(`[Assistant]: ${text}`);
-        if (msg.reasoning) parts.push(`[Assistant reasoning]: ${truncate(msg.reasoning)}`);
+        if (msg.reasoning) parts.push(`[Assistant reasoning]: ${msg.reasoning}`);
         if (Array.isArray(msg.tool_calls)) {
             for (const tc of msg.tool_calls) {
                 const name = tc.function?.name || "tool";
                 const args = tc.function?.arguments || "";
-                parts.push(`[Assistant tool call]: ${name}(${truncate(args, 500)})`);
+                parts.push(`[Assistant tool call]: ${name}(${args})`);
             }
         }
         return parts.join("\n");
@@ -99,10 +98,12 @@ function expandSummaryPrompt(shell, transcript) {
 // Reuses the adapter's request conversion + streaming chunk parser (processChunk),
 // so it handles every provider the normal response path does. onDelta lets callers
 // forward the summary to the UI live (SSE), the same way tool dropdowns stream.
-async function requestSummary(promptText, onDelta) {
+async function requestSummary(promptText, onDelta, signal) {
     const settings = getCurrentSettings();
     await refreshLlamaServerDetection(settings.apiUrl);
     return new Promise((resolve, reject) => {
+        if (signal?.aborted) return reject(new Error("Stopped by user"));
+        signal?.addEventListener("abort", () => reject(new Error("Stopped by user")), { once: true });
         const adapter = responseAdapterFactory.getAdapter(settings);
 
         const unified = responseAdapterFactory.createUnifiedRequest(
@@ -128,6 +129,7 @@ async function requestSummary(promptText, onDelta) {
             path: url.pathname + url.search,
             method: "POST",
             headers,
+            signal,
         };
         const transport = url.protocol === "https:" ? https : http;
 
@@ -190,6 +192,7 @@ async function requestSummary(promptText, onDelta) {
 // Persist the compaction request up front, before the model call.
 async function saveCompactionRequest(chatId, {
     promptShell, expandedPrompt, parentTurnId, coveredTurnIds, keptTurnIds, model,
+    keptMessages, note,
 }) {
     const reqInfo = getTurnInfo(parentTurnId, null);
     reqInfo.turn_type = "compaction_request";
@@ -197,6 +200,8 @@ async function saveCompactionRequest(chatId, {
         coveredTurnIds, keptTurnIds,
         model: model || null,
         expandedPrompt,          // the real prompt sent — surfaced in the debug panel
+        keptMessages,            // reused when the response is retried
+        note,                    // what was shortened to fit, shown on the block
         createdAt: new Date().toISOString(),
     };
     await saveMessage(chatId, {
@@ -292,26 +297,30 @@ function getLatestSummary(chatId, anchorTurnId = null) {
     if (!ancestorIds.length) return null;
     const placeholders = ancestorIds.map(() => "?").join(",");
     const row = db
-        .prepare(`SELECT content FROM messages WHERE chat_id = ? AND turn_type = 'compaction_response' AND content != '' AND turn_id IN (${placeholders}) ORDER BY id DESC LIMIT 1`)
+        .prepare(`SELECT content FROM messages WHERE chat_id = ? AND turn_type = 'compaction_response' AND error_state IS NULL AND content != '' AND turn_id IN (${placeholders}) ORDER BY id DESC LIMIT 1`)
         .get(chatId, ...ancestorIds);
     return row ? row.content : null;
 }
 
-// Estimated tokens of a turn's text (chars/4), matching contextUsageService.
+// Estimated tokens of a turn's text, matching contextUsageService.
 function turnTokens(turn) {
     let chars = 0;
-    for (const m of turn.messages) chars += String(m.content ?? "").length;
-    return Math.ceil(chars / 4);
+    for (const m of turn.messages) chars += serializeMessage(m).length;
+    return Math.ceil(chars / numberSetting("charsPerToken"));
 }
 
-// Summary sizing: the summary
-// request is aimed at `window - min(SUMMARY_RESERVE_MIN, output)` so the model keeps real room to
-// think and write. Chars are estimated at ~4 per token.
-const CHARS_PER_TOKEN = 4;
-const SUMMARY_RESERVE_MIN = 16000;
-const RESERVE_SHARE = 0.15;
-// Each rejection retries at this share of the rejected size.
-const SHRINK_STEPS = [0.85, 0.7, 0.5, 0.35];
+// Room kept for the summary reply. A window too small for the minimum keeps only the share.
+function summaryReserve(window) {
+    const min = numberSetting("summaryReserveMinTokens");
+    return Math.max(Math.floor(window * numberSetting("summaryReservePct") / 100), window >= 2 * min ? min : 0);
+}
+
+// Each rejected summary request retries at the next of these shares of the rejected size.
+function shrinkSteps() {
+    const text = getCurrentSettings().summaryRetrySizes ?? "85, 70, 50, 35";
+    return String(text).split(",").map(Number).filter((n) => n > 0 && n < 100).map((n) => n / 100);
+}
+
 const MARKER = "[...earlier conversation omitted to fit the summary request...]\n\n";
 
 async function summaryWindow() {
@@ -322,36 +331,60 @@ async function summaryWindow() {
 
 // Tokens of recent turns kept verbatim: a share of the context window,
 // never more than the room left for the summary request, so the kept tail always fits.
-// Falls back to a fixed 15000 only when the window is unknown.
+// An unknown window uses the token setting instead.
 async function keepBudget(settings) {
     const window = await summaryWindow();
     const share = Number.isFinite(settings.compactionKeepPct) ? settings.compactionKeepPct : 15;
-    if (!(window > 0)) return Number.isFinite(settings.compactionKeepTokens) ? settings.compactionKeepTokens : 15000;
-    const reserve = Math.max(Math.floor(window * RESERVE_SHARE), window >= 2 * SUMMARY_RESERVE_MIN ? SUMMARY_RESERVE_MIN : 0);
+    if (!(window > 0)) return numberSetting("compactionKeepTokens");
+    const reserve = summaryReserve(window);
     const room = window - reserve;
     return Math.min(Math.floor(window * share / 100), room);
 }
 
-// Keep the NEWEST part of `transcript` so it fits `maxChars`, starting at a message boundary.
-function keepNewestChars(transcript, maxChars) {
-    if (transcript.length <= maxChars) return transcript;
-    if (maxChars <= 0) return "";
-    const kept = transcript.slice(transcript.length - Math.max(0, maxChars - MARKER.length));
-    const boundary = kept.indexOf("\n\n");
-    return MARKER + (boundary >= 0 ? kept.slice(boundary + 2) : kept);
+// The summarizer reads everything whole. Only when that cannot fit in `maxChars` is anything
+// shortened: tool results first, oldest first and only as far as needed, then the oldest text.
+// Returns the transcript and a note saying what was done (null when nothing was).
+function fitTranscript(messages, maxChars) {
+    const lines = messages.map(serializeMessage);
+    const join = () => lines.filter(Boolean).join("\n\n");
+    let transcript = join();
+    if (transcript.length <= maxChars) return { transcript, note: null };
+
+    let over = transcript.length - maxChars;
+    let trimmed = 0;
+    for (let i = 0; i < messages.length && over > 0; i++) {
+        if (messages[i].role !== "tool") continue;
+        const stub = "[Tool result]: [left out to fit the summary request]";
+        const cut = lines[i].length - stub.length;
+        if (cut <= 0) continue;
+        if (cut <= over) {
+            lines[i] = stub;
+            over -= cut;
+        } else {
+            const keep = Math.max(stub.length, lines[i].length - over - stub.length);
+            lines[i] = `${lines[i].slice(0, keep)}\n[rest left out to fit the summary request]`;
+            over = 0;
+        }
+        trimmed++;
+    }
+    const notes = [];
+    if (trimmed) notes.push(`${trimmed} tool result(s) shortened`);
+    transcript = join();
+    if (transcript.length > maxChars) {
+        const kept = transcript.slice(transcript.length - Math.max(0, maxChars - MARKER.length));
+        const boundary = kept.indexOf("\n\n");
+        transcript = MARKER + (boundary >= 0 ? kept.slice(boundary + 2) : kept);
+        notes.push("oldest conversation left out");
+    }
+    return { transcript, note: `To fit the summary request: ${notes.join(", ")}.` };
 }
 
-// Transcript size that leaves SUMMARY_RESERVE_MIN of the window for the reply. Unknown window: no trim.
-async function fitTranscriptToWindow(promptShell, transcript) {
+// Characters available to the transcript, keeping room in the window for the reply.
+async function transcriptRoom(promptShell) {
     const window = await summaryWindow();
-    if (!(window > 0)) return transcript;
-    // A window too small to give up SUMMARY_RESERVE_MIN keeps a share of itself instead.
-    const reserve = Math.max(Math.floor(window * RESERVE_SHARE), window >= 2 * SUMMARY_RESERVE_MIN ? SUMMARY_RESERVE_MIN : 0);
-    const room = window - reserve;
-    const shellChars = expandSummaryPrompt(promptShell, "").length;
-    const fitted = keepNewestChars(transcript, room * CHARS_PER_TOKEN - shellChars);
-    if (fitted !== transcript) log(`[COMPACT] Transcript trimmed ${transcript.length} -> ${fitted.length} chars to fit window ${window}`);
-    return fitted;
+    if (!(window > 0)) return Infinity;
+    const reserve = summaryReserve(window);
+    return (window - reserve) * numberSetting("charsPerToken") - expandSummaryPrompt(promptShell, "").length;
 }
 
 // Newest turns kept verbatim, by token budget. Walks back from the newest
@@ -373,12 +406,38 @@ function selectTailByTokens(contentTurns, keepTokens) {
     return latestUser > 0 ? latestUser : contentTurns.length;
 }
 
+function copyMessage(m) {
+    return {
+        role: m.role,
+        content: m.content,
+        tool_calls: m.tool_calls || null,
+        tool_call_id: m.tool_call_id || null,
+        tool_name: m.tool_name || null,
+        reasoning: m.reasoning || null,
+    };
+}
+
+// The latest request, plus the latest tool round when it fits the keep budget. Nothing is
+// shortened: a round that does not fit is summarized like everything else.
+function currentWork(messages, keepTokens) {
+    const request = messages.findLast((m) => m.role === "user" && m.turn_type === "request");
+    const at = messages.findLastIndex((m) => m.role === "assistant" && m.tool_calls);
+    let round = at < 0 ? [] : messages.slice(at);
+    if (turnTokens({ messages: round }) > keepTokens) round = [];
+    const keepRequest = request && (getCurrentSettings().compactionKeepRequest !== false
+        || turnTokens({ messages: [request, ...round] }) <= keepTokens);
+    return keepRequest ? [request, ...round] : round;
+}
+
 // Run a compaction for a chat on the active branch. `anchorTurnId` restricts history to that
 // lineage (pass the current terminal turn); null = full history. The newest turns within
 // `keepTokens` (default: keepBudget from settings) stay verbatim; older turns are summarized.
 // Returns { ok, record, reason }. `promptOverride` (optional): an edited prompt SHELL used
 // instead of the templated one (Edit & Retry on a compaction request).
-async function compactChat(chatId, { keepTokens, anchorTurnId = null, requestId = null, promptOverride = null } = {}) {
+async function runCompactChat(chatId, { keepTokens, anchorTurnId = null, requestId = null, promptOverride = null, continuing = false, emit = null, signal = null } = {}) {
+    // Progress events go to the request's tool channel, or to `emit` when the caller has a
+    // stream of its own (mid-response compaction).
+    const send = emit || ((type, data) => { if (requestId) addToolEvent(requestId, { type, data }); });
     const s = getCurrentSettings() || {};
     const budget = Number.isFinite(keepTokens) ? keepTokens : await keepBudget(s);
 
@@ -401,14 +460,16 @@ async function compactChat(chatId, { keepTokens, anchorTurnId = null, requestId 
     const keptTurnIds = tailTurns.map((t) => t.turnId).filter(Boolean);
     // The kept tail's messages — these get COPIED into the response turn (the hard
     // boundary carries everything below it). Roles/tool fields preserved.
-    const keptMessages = tailTurns.flatMap((t) => t.messages).map((m) => ({
-        role: m.role,
-        content: m.content,
-        tool_calls: m.tool_calls || null,
-        tool_call_id: m.tool_call_id || null,
-        tool_name: m.tool_name || null,
-        reasoning: m.reasoning || null,
-    }));
+    let tail = tailTurns.flatMap((t) => t.messages);
+    // Mid-response: the model needs the request it is working on and its latest tool round,
+    // even when the turn holding them is too big to keep whole.
+    if (continuing && !tail.some((m) => m.turn_type === "request")) {
+        tail = currentWork(contentTurns.flatMap((t) => t.messages), budget);
+    }
+    // The system prompt is a message of the first turn; it must survive the boundary.
+    const systemPrompt = messages.find((m) => m.role === "system" && !isBoundaryTurnType(m.turn_type));
+    if (systemPrompt && !tail.includes(systemPrompt)) tail = [systemPrompt, ...tail];
+    const keptMessages = tail.map(copyMessage);
     // Parent = the terminal turn of the branch, so the compaction pair threads inline at
     // the tip (it becomes the new leaf); the next user message parents onto it.
     const parentTurnId =
@@ -427,15 +488,12 @@ async function compactChat(chatId, { keepTokens, anchorTurnId = null, requestId 
     // append the transcript for the model call. An edited shell (Edit & Retry) is used
     // verbatim; the transcript is appended after it either way.
     const headMessages = headTurns.flatMap((t) => t.messages);
-    const transcript = headMessages.map(serializeMessage).filter(Boolean).join("\n\n");
     const promptShell = (promptOverride && promptOverride.trim())
         ? promptOverride
         : buildSummaryPromptShell(previousSummary);
-    // The summary call must itself fit the model window. When the head is larger than the
-    // window allows, keep the NEWEST part of the transcript (closest to the kept tail) and
-    // mark the cut, instead of letting the summary request overflow and fail.
-    const fitted = await fitTranscriptToWindow(promptShell, transcript);
-    const expandedPrompt = expandSummaryPrompt(promptShell, fitted);
+    // The summary call must itself fit the model window.
+    const fit = fitTranscript(headMessages, await transcriptRoom(promptShell));
+    const expandedPrompt = expandSummaryPrompt(promptShell, fit.transcript);
     const model = getCurrentSettings().modelName || null;
 
     log(`[COMPACT] Summarizing ${headMessages.length} message(s) across ${headTurns.length} turn(s) for chat ${chatId}`);
@@ -444,39 +502,36 @@ async function compactChat(chatId, { keepTokens, anchorTurnId = null, requestId 
     //    the DB (and renders) before the model responds, just like a normal request.
     const req = await saveCompactionRequest(chatId, {
         promptShell, expandedPrompt, parentTurnId, coveredTurnIds, keptTurnIds, model,
+        keptMessages, note: fit.note,
     });
 
     // Announce start WITH the request turn so the client can render the request turn
     // immediately, then stream the response beneath it.
-    if (requestId) {
-        addToolEvent(requestId, {
-            type: "compaction_start",
-            data: {
+    send("compaction_start", {
                 strategy: "summarize", model, coveredTurnCount: headTurns.length,
                 request_turn_id: req.request_turn_id,
                 parent_turn_id: req.parent_turn_id,
-                shell: promptShell,
+                shell: promptShell, note: fit.note,
                 coveredTurnIds, keptTurnIds, expandedPrompt,
-            },
-        });
-    }
+            });
 
     // 2) Stream the summary. On failure the request row STAYS (orphan, retryable) — we
     //    surface the error and let the caller decide; applyCompaction ignores it.
     let summary;
     try {
-        summary = await requestSummaryShrinking(promptShell, fitted, (delta) => {
-            if (requestId) addToolEvent(requestId, { type: "compaction_delta", data: { text: delta } });
+        summary = await requestSummaryShrinking(promptShell, headMessages, expandedPrompt, (delta) => {
+            send("compaction_delta", { text: delta });
+        }, signal, (shrunk) => {
+            // The provider refused the first size: record what was actually sent.
+            setMessageDebugByTurn(chatId, req.request_turn_id, "compaction_request",
+                { compaction: { ...req.meta, expandedPrompt: shrunk.prompt, note: shrunk.note } });
         });
+        if (signal?.aborted) throw new Error("Stopped by user");
     } catch (err) {
         log(`[COMPACT] Summary failed; leaving orphan request ${req.request_turn_id}: ${err.message}`);
-        if (requestId) {
-            addToolEvent(requestId, {
-                type: "compaction_failed",
-                data: { request_turn_id: req.request_turn_id, message: err.message },
-            });
-        }
-        return { ok: false, reason: "summary_failed", request: req, error: err.message };
+        send("compaction_failed", { request_turn_id: req.request_turn_id, message: err.message });
+        await saveStoppedCompaction(chatId, req.request_turn_id, err, signal);
+        return { ok: false, reason: signal?.aborted ? "cancelled" : "summary_failed", request: req, error: err.message };
     }
 
     // 3) Persist the RESPONSE parented on the request — summary + copied kept messages.
@@ -484,41 +539,52 @@ async function compactChat(chatId, { keepTokens, anchorTurnId = null, requestId 
         summary, requestTurnId: req.request_turn_id, keptMessages, coveredTurnIds, keptTurnIds, model,
     });
 
-    if (requestId) {
-        addToolEvent(requestId, {
-            type: "compaction_done",
-            data: {
+    send("compaction_done", {
                 turn_id: res.turn_id,
                 parent_turn_id: res.parent_turn_id,
                 request_turn_id: req.request_turn_id,
                 summary, coveredTurnIds, keptTurnIds, model,
-            },
-        });
-    }
+            });
 
     log(`[COMPACT] Saved compaction for chat ${chatId} (response turn ${res.turn_id})`);
     return { ok: true, record: { request_turn_id: req.request_turn_id, turn_id: res.turn_id, parent_turn_id: res.parent_turn_id, meta: res.meta } };
 }
 
 // A rejected summary (context overflow) is retried with a smaller transcript: the target is the
-// rejected size times the next SHRINK_STEPS entry, and the oldest transcript is dropped first.
-async function requestSummaryShrinking(promptShell, transcript, onDelta) {
+// rejected size times the next retry size, and the oldest transcript is dropped first.
+async function requestSummaryShrinking(promptShell, messages, prompt, onDelta, signal, onShrink) {
     const window = await summaryWindow();
-    let current = transcript;
+    let current = prompt;
     for (let rejections = 0; ; rejections++) {
         try {
-            return await requestSummary(expandSummaryPrompt(promptShell, current), onDelta);
+            return await requestSummary(current, onDelta, signal);
         } catch (err) {
             const overflow = /context|too large|exceed|maximum/i.test(err.message || "");
-            const step = SHRINK_STEPS[rejections];
+            const step = shrinkSteps()[rejections];
             if (!overflow || step === undefined || !(window > 0)) throw err;
-            const rejectedChars = expandSummaryPrompt(promptShell, current).length;
             const shellChars = expandSummaryPrompt(promptShell, "").length;
-            const target = Math.floor((rejectedChars / CHARS_PER_TOKEN) * step) * CHARS_PER_TOKEN;
+            const fit = fitTranscript(messages, Math.floor(current.length * step) - shellChars);
+            current = expandSummaryPrompt(promptShell, fit.transcript);
             log(`[COMPACT] Summary rejected (${err.message.slice(0, 120)}); shrinking to ${step * 100}%`);
-            current = keepNewestChars(current, target - shellChars);
+            onShrink({ prompt: current, note: fit.note });
         }
     }
+}
+
+// A stopped or failed summary is saved as a response carrying the usual error state, so it
+// renders with the error block and can be retried.
+async function saveStoppedCompaction(chatId, requestTurnId, error, signal) {
+    const info = getTurnInfo(requestTurnId, null);
+    info.turn_type = "compaction_response";
+    await saveMessage(chatId, {
+        role: "system",
+        content: "",
+        turn_type: "compaction_response",
+        debug_data: {
+            compaction: { requestTurnId },
+            error: { message: signal?.aborted ? "Generation stopped by user." : error.message },
+        },
+    }, info, signal?.aborted ? "user_stopped" : "api_error");
 }
 
 // Retry a compaction RESPONSE: regenerate ONLY the summary, parented on the EXISTING
@@ -526,7 +592,7 @@ async function requestSummaryShrinking(promptShell, transcript, onDelta) {
 // assistant response makes a new response under the same user turn. The request is NOT
 // touched (no new request row), so the branch happens on the response, not the request.
 // Reuses the request's stored prompt + boundary metadata verbatim.
-async function retryCompactionResponse(chatId, { requestTurnId, requestId = null } = {}) {
+async function runRetryCompactionResponse(chatId, { requestTurnId, requestId = null, signal = null } = {}) {
     const { db } = require("../config/database");
     if (!requestTurnId) return { ok: false, reason: "no_request" };
 
@@ -545,23 +611,13 @@ async function retryCompactionResponse(chatId, { requestTurnId, requestId = null
     const model = meta.model || getCurrentSettings().modelName || null;
     if (!expandedPrompt) return { ok: false, reason: "no_prompt" };
 
-    // Rebuild the kept-tail messages to copy into the new response, from the same kept turn
-    // ids the original request recorded (they still live above the boundary as originals).
-    const keptMessages = [];
-    for (const tid of keptTurnIds) {
+    // The kept messages were recorded on the request. Older requests only have turn ids.
+    const keptMessages = meta.keptMessages ? [...meta.keptMessages] : [];
+    for (const tid of meta.keptMessages ? [] : keptTurnIds) {
         const rows = db
             .prepare("SELECT role, content, tool_calls, tool_call_id, tool_name, reasoning FROM messages WHERE chat_id = ? AND turn_id = ? AND (error_state IS NULL OR (role='assistant' AND content!='')) ORDER BY id ASC")
             .all(chatId, tid);
-        for (const m of rows) {
-            keptMessages.push({
-                role: m.role,
-                content: m.content,
-                tool_calls: m.tool_calls || null,
-                tool_call_id: m.tool_call_id || null,
-                tool_name: m.tool_name || null,
-                reasoning: m.reasoning || null,
-            });
-        }
+        keptMessages.push(...rows.map(copyMessage));
     }
 
     if (requestId) {
@@ -584,13 +640,15 @@ async function retryCompactionResponse(chatId, { requestTurnId, requestId = null
     try {
         summary = await requestSummary(expandedPrompt, (delta) => {
             if (requestId) addToolEvent(requestId, { type: "compaction_delta", data: { text: delta } });
-        });
+        }, signal);
+        if (signal?.aborted) throw new Error("Stopped by user");
     } catch (err) {
         log(`[COMPACT] Response retry summary failed for request ${requestTurnId}: ${err.message}`);
         if (requestId) {
             addToolEvent(requestId, { type: "compaction_failed", data: { request_turn_id: requestTurnId, message: err.message } });
         }
-        return { ok: false, reason: "summary_failed", error: err.message };
+        await saveStoppedCompaction(chatId, requestTurnId, err, signal);
+        return { ok: false, reason: signal?.aborted ? "cancelled" : "summary_failed", error: err.message };
     }
 
     const res = await saveCompactionResponse(chatId, {
@@ -659,10 +717,40 @@ function applyCompaction(messages) {
         // Any real turn after the boundary (new conversation) passes through as-is.
         result.push(m);
     }
+    // Providers expect one leading system message: fold the carried system prompt into it.
+    const prompt = result.findIndex((m, i) => i > 0 && m.role === "system" && typeof m.content === "string");
+    if (prompt > 0 && result[0].role === "system") {
+        result[0] = { role: "system", content: `${result[prompt].content}\n\n${result[0].content}` };
+        result.splice(prompt, 1);
+    }
     return result;
 }
 
+// Summaries in progress, so Stop can cancel them: requestId -> AbortController.
+const activeSummaries = new Map();
+
+function cancellable(requestId, run) {
+    const controller = new AbortController();
+    const done = run(controller.signal).finally(() => activeSummaries.delete(requestId));
+    if (requestId) activeSummaries.set(requestId, { controller, done });
+    return done;
+}
+
+const compactChat = (chatId, options = {}) =>
+    cancellable(options.requestId, (signal) => runCompactChat(chatId, { ...options, signal }));
+const retryCompactionResponse = (chatId, options = {}) =>
+    cancellable(options.requestId, (signal) => runRetryCompactionResponse(chatId, { ...options, signal }));
+
+function cancelCompaction(requestId) {
+    const active = activeSummaries.get(requestId);
+    if (!active) return null;
+    active.controller.abort();
+    // Resolves once the stopped response has been saved.
+    return active.done.catch(() => {});
+}
+
 module.exports = {
+    cancelCompaction,
     compactChat,
     retryCompactionResponse,
     applyCompaction,

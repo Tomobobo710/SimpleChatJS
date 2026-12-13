@@ -75,6 +75,12 @@ class OpenAIAdapter extends BaseResponseAdapter {
                     
                     try {
                         const data = JSON.parse(dataStr);
+                        // The usage chunk has an empty choices array, so read it before
+                        // skipping chunks without a delta.
+                        if (data.usage) {
+                            response.setUsage(data.usage);
+                        }
+
                         const delta = data.choices?.[0]?.delta;
                         
                         if (!delta) continue;
@@ -158,11 +164,6 @@ class OpenAIAdapter extends BaseResponseAdapter {
                                     });
                                 }
                             }
-                        }
-                        
-                        // Handle usage info
-                        if (data.usage) {
-                            response.setUsage(data.usage);
                         }
                         
                     } catch (parseError) {

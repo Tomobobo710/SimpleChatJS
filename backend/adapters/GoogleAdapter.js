@@ -228,7 +228,7 @@ class GoogleAdapter extends BaseResponseAdapter {
                     if (responseObj.usageMetadata) {
                         response.setUsage({
                             prompt_tokens: responseObj.usageMetadata.promptTokenCount,
-                            completion_tokens: responseObj.usageMetadata.candidatesTokenCount,
+                            completion_tokens: (responseObj.usageMetadata.candidatesTokenCount || 0) + (responseObj.usageMetadata.thoughtsTokenCount || 0),
                             total_tokens: responseObj.usageMetadata.totalTokenCount
                         });
                     }

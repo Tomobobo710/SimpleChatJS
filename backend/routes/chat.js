@@ -213,7 +213,7 @@ router.post("/chats", async (req, res) => {
 // Context-window usage for the meter: { used, window, percent, source, ... }
 router.get("/chat/:id/context-usage", async (req, res) => {
     try {
-        res.json(await getContextUsage(req.params.id));
+        res.json(await getContextUsage(req.params.id, req.query.turn || null));
     } catch (error) {
         res.status(500).json({ error: error.message });
     }
@@ -638,10 +638,10 @@ router.post("/chat/steer/:requestId", (req, res) => {
 // Cancel an in-flight chat request. Marks it user_stopped, destroys the
 // upstream AI provider request, and persists the partial content as an
 // assistant message with error_state "user_stopped".
-router.post("/chat/cancel/:requestId", (req, res) => {
+router.post("/chat/cancel/:requestId", async (req, res) => {
     const { requestId } = req.params;
     try {
-        const result = cancelInFlightRequest(requestId);
+        const result = await cancelInFlightRequest(requestId);
         res.json({ success: true, ...result });
     } catch (error) {
         log(`[CANCEL] Error cancelling requestId=${requestId}: ${error.message}`);

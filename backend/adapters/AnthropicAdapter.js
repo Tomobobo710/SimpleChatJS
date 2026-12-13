@@ -111,7 +111,7 @@ class AnthropicAdapter extends BaseResponseAdapter {
         // stored history stays a faithful, role-accurate turn sequence (§5.1).
         const request = {
             model: unifiedRequest.model,
-            max_tokens: 4096,
+            max_tokens: Number(settings.anthropicMaxTokens) || 4096,
             messages: this.mergeConsecutiveMessages(anthropicMessages),
             stream: true
         };
@@ -205,12 +205,18 @@ class AnthropicAdapter extends BaseResponseAdapter {
                             response.setComplete(true);
                         }
                         
-                        // Handle usage info
-                        if (data.usage) {
+                        // Usage: input and cache counts arrive on message_start, the final
+                        // output count on message_delta. Cached tokens are not part of
+                        // input_tokens but do occupy the context window.
+                        const usage = data.message?.usage || data.usage;
+                        if (usage) {
+                            context.usage = { ...context.usage, ...usage };
+                            const u = context.usage;
+                            const prompt = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
                             response.setUsage({
-                                prompt_tokens: data.usage.input_tokens,
-                                completion_tokens: data.usage.output_tokens,
-                                total_tokens: (data.usage.input_tokens || 0) + (data.usage.output_tokens || 0)
+                                prompt_tokens: prompt,
+                                completion_tokens: u.output_tokens || 0,
+                                total_tokens: prompt + (u.output_tokens || 0)
                             });
                         }
                         

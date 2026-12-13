@@ -127,6 +127,8 @@ function setupEventListeners() {
         }
         if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();
+            // While compacting, Enter must not count as pressing Stop.
+            if (streamManager.getStream(currentChatId)?.compaction) return;
             dispatchSendButton();
         }
     });

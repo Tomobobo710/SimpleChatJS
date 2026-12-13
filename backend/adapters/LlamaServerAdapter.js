@@ -91,6 +91,7 @@ class LlamaServerAdapter extends OpenAIAdapter {
                             prompt_per_second: data.timings.prompt_per_second ?? null,
                             predicted_n: data.timings.predicted_n ?? null,
                             prompt_n: data.timings.prompt_n ?? null,
+                            cache_n: data.timings.cache_n ?? null,
                             predicted_per_token_ms: data.timings.predicted_per_token_ms ?? null
                         };
                         response.setTimings(timings);

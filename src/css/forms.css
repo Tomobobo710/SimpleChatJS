@@ -33,6 +33,13 @@
     font-weight: normal;
 }
 
+/* A select styled as a button: its popup list does not take the gradient, so it
+   needs its own dark background or the light text lands on white. */
+select.btn option {
+    background: var(--bg-app);
+    color: var(--text);
+}
+
 .btn:hover {
     background: linear-gradient(to bottom, #5a5a5a, var(--bg-elevated));
 }
@@ -207,6 +214,16 @@
     font-family: Tahoma, Arial, sans-serif;
     min-width: 140px;
     cursor: pointer;
+}
+
+/* In the header a long model path must not push the panel buttons off screen. */
+.model-selector-section {
+    min-width: 0;
+}
+
+.model-selector-section #mainModelSelect {
+    min-width: 0;
+    max-width: 280px;
 }
 
 .model-dropdown:hover {

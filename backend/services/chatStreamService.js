@@ -13,7 +13,7 @@ const browserTool = require("./browserToolService");
 const shellService = require("./shellService");
 const projectService = require("./projectService");
 const { addToolEvent, initializeToolEvents } = require("./toolEventService");
-const { stepPromptTokens } = require("./contextUsageService");
+const { stepTokens } = require("./contextUsageService");
 
 const { saveMessage, setMessageDebugByTurn, setLatestMessageDebug } = require("./messageRepository");
 const { getTurnInfo } = require("./turnService");
@@ -57,6 +57,8 @@ const inFlightRequests = new Map();
 // at its next message boundary (tool-round boundary). Keyed by requestId because
 // the requestId is stable across all rounds of one response, whereas the
 // per-round in-flight state is recreated/deleted each round.
+// requestIds whose mid-turn compaction failed (not retried within the same response).
+const compactionFailed = new Set();
 const steerBreakRequested = new Set();
 
 // Flag an in-flight request to end at its next tool-round boundary (steering).
@@ -97,14 +99,47 @@ function validateToolCalls(toolCalls) {
 }
 
 // Cancel an in-flight chat request by requestId.
-function cancelInFlightRequest(requestId) {
+// Stop has to work in every phase of a response: before the provider call, while it streams
+// (inFlightRequests), and while tools run between calls (activeResponses).
+const stoppedRequests = new Set();
+const activeResponses = new Map(); // requestId -> { chatId, turnInfo, cwd, recorded }
+
+// Save the usual user_stopped error on the response turn, once.
+async function recordStopped(requestId) {
+    const entry = activeResponses.get(requestId);
+    if (!entry || entry.recorded || !entry.chatId) return;
+    entry.recorded = true;
+    await saveMessage(entry.chatId, { role: "assistant", content: "" }, entry.turnInfo, "user_stopped");
+    try {
+        await pushTurnError(entry.chatId, entry.turnInfo,
+            { content: "", toolCalls: [], hasToolCalls: false, status: null, rawBody: "" },
+            { type: "user_stopped", message: "Generation stopped by user." });
+    } catch (error) {
+        log(`[CANCEL] Failed to save user_stopped debug data: ${error.message}`);
+    }
+    checkpointOnResponseEnd(entry.chatId, entry.cwd, entry.turnInfo);
+}
+
+async function cancelInFlightRequest(requestId) {
     const state = inFlightRequests.get(requestId);
     if (!state) {
-        return { found: false, reason: "not_in_flight" };
+        // Between tool rounds the thing in flight can be a compaction summary.
+        const compaction = require('./compactionService').cancelCompaction(requestId);
+        if (compaction) {
+            await compaction; // the stopped block is saved before the client reloads
+            return { found: true, reason: "compaction_cancelled" };
+        }
+        // Tools are running, or the response has not reached the provider yet.
+        stoppedRequests.add(requestId);
+        await recordStopped(requestId);
+        return { found: activeResponses.has(requestId), reason: "stopped" };
     }
     if (state.saved) {
         return { found: true, reason: "already_handled" };
     }
+    stoppedRequests.add(requestId);
+    const active = activeResponses.get(requestId);
+    if (active) active.recorded = true;
     state.cancelledByUser = true;
     state.saved = true;
     inFlightRequests.delete(requestId);
@@ -161,50 +196,51 @@ function cancelInFlightRequest(requestId) {
     return { found: true, reason: "cancelled" };
 }
 
-  // Build response debug entry for the turn_debug table.
-  // This creates the structure that gets appended to the responses array.
-// Live context meter: after each model step, send the provider's exact prompt count on
-// the request's SSE channel. The client refreshes the meter from it as steps arrive.
-// Mid-turn auto-compaction. Compacts the saved history up to this turn's anchor, then
-// rebuilds the prompt as summary + kept tail + the in-flight messages still held in memory
-// (the current turn's tool calls/results are not saved until the round ends). Returns the
-// new messages array, or null when no compaction ran.
-async function maybeCompactMidTurn(chatId, messages, requestTurnId, requestId, res) {
+// Mid-turn auto-compaction, between tool rounds. A compaction cannot sit inside a response
+// turn (anything saved to that turn afterwards would be above the hard boundary), so the
+// turn ends where it is, the compaction pair hangs off it, and the response continues in a
+// new turn under the compaction response. Returns { messages, turnInfo } for the
+// continuation, or null to carry on unchanged.
+async function maybeCompactMidTurn(chatId, turnInfo, requestId, res) {
     const s = getCurrentSettings() || {};
-    if (s.autoCompactEnabled !== true) return null;
+    if (s.autoCompactEnabled !== true || !chatId || !turnInfo?.turn_id) return null;
+    if (compactionFailed.has(requestId)) return null;
     const { getContextUsage } = require('./contextUsageService');
-    const { compactChat, applyCompaction } = require('./compactionService');
+    const { compactChat, applyCompaction, cancelCompaction } = require('./compactionService');
     const { getChatHistoryForAPI } = require('./messageRepository');
     try {
-        const u = await getContextUsage(chatId);
-        if (!u || !u.window) return null;
+        const u = await getContextUsage(chatId, turnInfo.turn_id);
         const pct = Number.isFinite(s.autoCompactThresholdPct) ? s.autoCompactThresholdPct : 85;
-        const reserve = Number.isFinite(s.autoCompactMinReserveTokens) ? s.autoCompactMinReserveTokens : 16000;
-        const limit = Math.min(u.window * pct / 100, u.window - reserve);
-        if (!(u.used >= limit)) return null;
+        if (!u.window || u.projected < u.window * pct / 100) return null;
 
-        // Tool-round messages are saved as they are produced, so the saved history already
-        // holds everything the in-memory array does. Compact the full saved history and
-        // rebuild the prompt from it (the kept tail carries the recent rounds verbatim).
-        const result = await compactChat(chatId, { requestId });
-        if (!result || !result.ok) {
-            log(`[AUTO-COMPACT] Mid-turn compaction did not run (${result?.reason}).`);
+        // On the response stream, so the client sees these in order with the response.
+        const emit = (type, data) => { if (!res.destroyed) writeSSEEvent(res, type, data); };
+        const onClose = () => cancelCompaction(requestId);
+        res.once('close', onClose);
+        const result = await compactChat(chatId, { anchorTurnId: turnInfo.turn_id, requestId, continuing: true, emit });
+        res.off('close', onClose);
+        if (result.reason === 'cancelled') return { cancelled: true };
+        if (!result.ok) {
+            log(`[AUTO-COMPACT] Mid-turn compaction did not run (${result.reason}).`);
+            // Do not retry on every following tool round.
+            compactionFailed.add(requestId);
             return null;
         }
-        const rebuilt = applyCompaction(getChatHistoryForAPI(chatId));
-        log(`[AUTO-COMPACT] Mid-turn compaction done; re-invoking model in the same turn.`);
-        writeSSEEvent(res, 'compaction', { status: 'done' });
-        return rebuilt;
+        const boundaryTurnId = result.record.turn_id;
+        const next = { turn_id: getTurnInfo(boundaryTurnId).turn_id, parent_turn_id: boundaryTurnId, turn_type: 'response' };
+        log(`[AUTO-COMPACT] Mid-turn compaction done; continuing in turn ${next.turn_id}`);
+        return { messages: applyCompaction(getChatHistoryForAPI(chatId, boundaryTurnId)), turnInfo: next };
     } catch (err) {
         log(`[AUTO-COMPACT] Mid-turn compaction failed: ${err.message}`);
+        compactionFailed.add(requestId);
         return null;
     }
 }
 
 function emitStepContextUsage(requestId, response) {
     if (!requestId || !response) return;
-    const tokens = stepPromptTokens(response.usage, response.timings);
-    if (tokens > 0) addToolEvent(requestId, { type: 'context_usage', data: { tokens } });
+    const tokens = stepTokens(response.usage, response.timings);
+    if (tokens) addToolEvent(requestId, { type: 'context_usage', data: { used: tokens.prompt + tokens.completion } });
 }
 
 function buildMessageDebugData({ requestId, chatId, turnId, parentTurnId, targetUrl, requestData, apiRes, unifiedResponse, rawResponseBody }) {
@@ -284,12 +320,15 @@ async function executeStreamingLoop(
         turnInfo = getTurnInfo(null);
     }
     turnInfo.turn_type = 'response';
-
-    // Mid-turn auto-compaction: if usage crossed the limit, continue this same turn on the
-    // compacted history (no synthetic user message).
-    const compactedMessages = await maybeCompactMidTurn(chatId, messages, requestTurnId, requestId, res);
-    if (compactedMessages) {
-        messages.splice(0, messages.length, ...compactedMessages);
+    if (requestId) {
+        activeResponses.set(requestId, { chatId, turnInfo, cwd, recorded: false });
+        // A finished response can no longer be stopped.
+        if (responseCounter === 1) res.once('finish', () => activeResponses.delete(requestId));
+        if (stoppedRequests.has(requestId)) {
+            await recordStopped(requestId);
+            res.end();
+            return;
+        }
     }
 
     // Create unified request
@@ -433,6 +472,8 @@ async function executeStreamingLoop(
 
     res.on("close", () => {
         if (res.writableEnded) return;
+        // A Stop is not a connection error; it has already been recorded.
+        if (stoppedRequests.has(requestId)) return;
         if (inFlightState.saved) return;
         inFlightState.saved = true;
         if (requestId) inFlightRequests.delete(requestId);
@@ -884,6 +925,19 @@ async function executeToolCallsAndContinue(
     // Execute each tool call. Results are persisted as tool-role messages (saveMessage
     // below) and streamed live via tool events — that is the single source the UI reads.
     for (const toolCall of validToolCalls) {
+        // After a Stop the remaining calls are not run, but each still needs a result
+        // for the history to stay valid.
+        if (stoppedRequests.has(requestId)) {
+            const skipped = {
+                role: "tool",
+                tool_call_id: toolCall.id,
+                tool_name: toolCall.function.name,
+                content: JSON.stringify({ error: "Not run: stopped by user." })
+            };
+            messages.push(skipped);
+            if (chatId) await saveMessage(chatId, skipped, turnInfo);
+            continue;
+        }
         log(`[TOOL-EXECUTION] Executing tool: ${toolCall.function.name}`);
 
         let toolArgs;
@@ -1078,6 +1132,10 @@ async function executeToolCallsAndContinue(
     // have already run and been saved, so the conversation is in a valid state
     // (every tool_use has its tool_result) — a safe place to hand the turn over
     // to the queued steer(s).
+    if (stoppedRequests.has(requestId)) {
+        if (!res.destroyed) res.end();
+        return;
+    }
     if (steerBreakRequested.has(requestId)) {
         steerBreakRequested.delete(requestId);
         log(`[STEER] Breaking at tool-round boundary for requestId=${requestId}`);
@@ -1087,7 +1145,23 @@ async function executeToolCallsAndContinue(
         return;
     }
 
-    // Continue conversation with tool results — same turn as the tool-call response
+    const continuation = await maybeCompactMidTurn(chatId, turnInfo, requestId, res);
+    if (continuation?.cancelled) {
+        steerBreakRequested.delete(requestId);
+        if (!res.destroyed) res.end();
+        checkpointOnResponseEnd(chatId, cwd, turnInfo);
+        return;
+    }
+    if (continuation) {
+        messages.splice(0, messages.length, ...continuation.messages);
+        turnInfo = continuation.turnInfo;
+        // Steers typed during the compaction are waiting for this id.
+        if (!res.destroyed) writeSSEEvent(res, 'turn_continued', turnInfo);
+    }
+    // Stopped while the summary was being written.
+    if (res.destroyed) return;
+
+    // Continue conversation with tool results — same turn unless it was just compacted
     await executeStreamingLoop(
         req,
         res,

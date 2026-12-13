@@ -1461,6 +1461,7 @@ class ChatRenderer {
                     keptTurnIds: startData.keptTurnIds,
                     model: startData.model,
                     expandedPrompt: startData.expandedPrompt,
+                    note: startData.note,
                 } },
             }],
         };
@@ -1516,7 +1517,14 @@ class ChatRenderer {
             } },
             debugComplete: true,
         });
-        return this.renderTurn(rto, shouldScroll, branchMap);
+        const element = this.renderTurn(rto, shouldScroll, branchMap);
+        if (meta.note && element) {
+            const note = document.createElement("div");
+            note.className = "compaction-fail-note";
+            note.textContent = meta.note;
+            (element.querySelector(".turn-content") || element).appendChild(note);
+        }
+        return element;
     }
 
     // The compaction RESPONSE turn is SELF-CONTAINED: its messages are the summary
@@ -1528,6 +1536,22 @@ class ChatRenderer {
         // The summary message is the compaction_response row; the rest are compaction_kept.
         const summaryMsg = msgs.find((m) => m.turnType === "compaction_response") || msgs[0] || {};
         const meta = (summaryMsg.debugData && summaryMsg.debugData.compaction) || (summaryMsg.debug && summaryMsg.debug.compaction) || {};
+        // Stopped or failed: the same error block a response gets.
+        if (summaryMsg.errorState) {
+            return this.renderTurn(new RenderableTurnObject({
+                identity: "compaction_response",
+                content: "",
+                blocks: [new Block({
+                    type: "error",
+                    content: resolveErrorBlockContent(summaryMsg),
+                    metadata: { error_type: summaryMsg.errorState, debug_data: summaryMsg.debugData },
+                })],
+                turnId: turn.turnId,
+                parentTurnId: turn.parentTurnId,
+                debugData: summaryMsg.debugData,
+                debugComplete: true,
+            }), shouldScroll, branchMap);
+        }
         const summary = typeof summaryMsg.content === "string" ? summaryMsg.content : "";
         const keptTurns = msgs
             .filter((m) => m.turnType === "compaction_kept")

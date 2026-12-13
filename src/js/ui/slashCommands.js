@@ -218,8 +218,11 @@ async function runCompaction(chatId, { anchorTurnId, promptOverride = null, retr
     // returns. Events are buffered server-side, so connecting slightly late is safe.
     const requestId = `cmp_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
 
-    if (typeof streamManager?.updateStreamIndicator === "function") {
-        streamManager.updateStreamIndicator(chatId, true);
+    // Registered like a response stream so the send button becomes Stop.
+    const owned = !streamManager.isStreaming(chatId);
+    if (owned) {
+        streamManager.register(chatId, { compaction: true, requestId });
+        streamManager.refreshSendButton();
     }
 
     // Live flow mirrors a normal Edit & Retry (TurnRequest): the request row is already
@@ -307,6 +310,10 @@ async function runCompaction(chatId, { anchorTurnId, promptOverride = null, retr
             ? await retryCompactionResponse(chatId, { requestTurnId: retryResponseRequestTurnId, requestId })
             : await compactChatContext(chatId, { anchorTurnId, requestId, promptOverride });
         if (!result.success) {
+            if (result.reason === "cancelled") {
+                if (chatId === currentChatId) await loadChatHistory(chatId);
+                return result;
+            }
             // summary_failed: the request was persisted (and we already switched to it at
             // `compaction_start`); the summary call errored. Reload shows the orphan request
             // from the DB — retryable via its Edit & Retry.
@@ -340,10 +347,9 @@ async function runCompaction(chatId, { anchorTurnId, promptOverride = null, retr
         if (typeof chatRenderer?.removeCompactionProgress === "function") {
             chatRenderer.removeCompactionProgress();
         }
-        if (typeof streamManager?.updateStreamIndicator === "function") {
-            if (!(streamManager.isStreaming && streamManager.isStreaming(chatId))) {
-                streamManager.updateStreamIndicator(chatId, false);
-            }
+        if (owned) {
+            streamManager.unregister(chatId);
+            streamManager.refreshSendButton();
         }
         setLoading(false);
     }

@@ -72,18 +72,22 @@ function getDefaultProfileSettings() {
         enableSystemPrompt: true,
         systemPrompt: DEFAULT_SYSTEM_PROMPT,
         // Context compaction (summarize-only)
-        autoCompactOnOverflow: false, // compact + retry when a request overflows context
         // Context window in tokens. 0 = auto-detect (llama-server /props); set only as a fallback.
         contextWindowOverride: 0,
         compactionAutoCollapseSec: 3, // auto-collapse the response dropdown after N s (0 = never)
-        // Proactive auto-compaction: compact before a request would overflow.
+        // Auto-compaction: when the context gets full, and as a retry after an overflow.
         autoCompactEnabled: false,
-        // Trigger when used/window >= this percent...
+        // Compact when used/window reaches this percent.
         autoCompactThresholdPct: 85,
-        // ...but never later than window - this many tokens (headroom for small windows).
-        autoCompactMinReserveTokens: 16000,
         // Newest messages (by estimated tokens) kept verbatim beside the summary. 0 keeps none.
         compactionKeepPct: 15,
+        compactionKeepTokens: 15000,
+        summaryReservePct: 15,
+        summaryReserveMinTokens: 16000,
+        summaryRetrySizes: '85, 70, 50, 35',
+        charsPerToken: 4,
+        compactionKeepRequest: true,
+        anthropicMaxTokens: 4096,
         // The editable compaction prompt template (System tab).
         compactionPromptTemplate: DEFAULT_COMPACTION_TEMPLATE,
         shell: 'bash', // resolved at init time if not present
@@ -278,6 +282,12 @@ function deleteProfile(profileName) {
 }
 
 // Update active profile settings
+// A numeric setting, or its default when the profile has none.
+function numberSetting(name) {
+    const value = Number(getCurrentSettings()?.[name]);
+    return Number.isFinite(value) && getCurrentSettings()[name] !== '' ? value : getDefaultProfileSettings()[name];
+}
+
 // Remember the effort chosen for one model in the active profile (userdata/profiles.json).
 function setModelEffort(modelName, effort) {
     const profilesData = loadProfiles();
@@ -360,6 +370,7 @@ module.exports = {
     deleteProfile,
     updateActiveProfile,
     setModelEffort,
+    numberSetting,
     
     // Constants
     DEFAULT_SYSTEM_PROMPT,

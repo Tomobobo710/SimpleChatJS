@@ -5,6 +5,32 @@ let currentProfilesData = null;
 
 // No more wimpy fallbacks - system prompt must come from settings
 
+// Advanced Tokens-tab fields: [element id and setting name, default].
+const ADVANCED_NUMBERS = [
+    ['contextWindowOverride', 0], ['compactionKeepTokens', 15000], ['summaryReservePct', 15],
+    ['summaryReserveMinTokens', 16000], ['charsPerToken', 4],
+    ['anthropicMaxTokens', 4096],
+];
+
+function loadAdvancedSettings(settings) {
+    for (const [name, fallback] of ADVANCED_NUMBERS) {
+        document.getElementById(name).value = Number.isFinite(settings[name]) ? settings[name] : fallback;
+    }
+    document.getElementById('summaryRetrySizes').value = settings.summaryRetrySizes ?? '85, 70, 50, 35';
+    document.getElementById('compactionKeepRequest').checked = settings.compactionKeepRequest !== false;
+}
+
+function readAdvancedSettings() {
+    const values = {};
+    for (const [name, fallback] of ADVANCED_NUMBERS) {
+        const value = parseFloat(document.getElementById(name).value);
+        values[name] = Number.isFinite(value) && value >= 0 ? value : fallback;
+    }
+    values.summaryRetrySizes = document.getElementById('summaryRetrySizes').value.trim();
+    values.compactionKeepRequest = document.getElementById('compactionKeepRequest').checked;
+    return values;
+}
+
 // Load initial settings
 async function loadInitialSettings() {
     try {
@@ -317,15 +343,14 @@ async function loadSettingsIntoModal() {
         document.getElementById('envToggleDate').checked = envToggles.date !== false;
         document.getElementById('defaultCwdInput').value = settings.defaultCwd || '';
 
+        loadAdvancedSettings(settings);
+
         // Compaction (Tokens tab)
-        document.getElementById('autoCompactOnOverflow').checked = settings.autoCompactOnOverflow === true;
         document.getElementById('compactionKeepPct').value =
             Number.isFinite(settings.compactionKeepPct) ? settings.compactionKeepPct : 15;
         document.getElementById('autoCompactEnabled').checked = settings.autoCompactEnabled === true;
         document.getElementById('autoCompactThresholdPct').value =
             Number.isFinite(settings.autoCompactThresholdPct) ? settings.autoCompactThresholdPct : 85;
-        document.getElementById('autoCompactMinReserveTokens').value =
-            Number.isFinite(settings.autoCompactMinReserveTokens) ? settings.autoCompactMinReserveTokens : 16000;
         document.getElementById('compactionAutoCollapseSec').value =
             Number.isFinite(settings.compactionAutoCollapseSec) ? settings.compactionAutoCollapseSec : 3;
 
@@ -434,8 +459,9 @@ async function handleSaveSettings() {
         },
         defaultCwd: document.getElementById('defaultCwdInput').value.trim(),
 
+        ...readAdvancedSettings(),
+
         // Context compaction (Tokens tab)
-        autoCompactOnOverflow: document.getElementById('autoCompactOnOverflow').checked,
         compactionKeepPct: (() => {
             const v = parseInt(document.getElementById('compactionKeepPct').value, 10);
             return Number.isFinite(v) && v >= 0 && v <= 100 ? v : 15;
@@ -444,10 +470,6 @@ async function handleSaveSettings() {
         autoCompactThresholdPct: (() => {
             const v = parseInt(document.getElementById('autoCompactThresholdPct').value, 10);
             return Number.isFinite(v) && v >= 1 && v <= 100 ? v : 85;
-        })(),
-        autoCompactMinReserveTokens: (() => {
-            const v = parseInt(document.getElementById('autoCompactMinReserveTokens').value, 10);
-            return Number.isFinite(v) && v >= 0 ? v : 16000;
         })(),
         compactionAutoCollapseSec: (() => {
             const v = parseInt(document.getElementById('compactionAutoCollapseSec').value, 10);
@@ -720,11 +742,20 @@ async function fetchAvailableModels(apiUrl, apiKey) {
             }
         } else {
             logger.warn('Models endpoint not available or failed:', response.status);
+            showSavedModelOnly();
         }
         
     } catch (error) {
         logger.warn('Failed to fetch models (endpoint may not exist):', error.message);
+        showSavedModelOnly();
     }
+}
+
+// The list could not be fetched: show the saved model, not the "Loading..." placeholder.
+function showSavedModelOnly() {
+    if (!mainModelSelect || mainModelSelect.options[0]?.textContent !== 'Loading...') return;
+    const name = loadSettings().modelName || '';
+    mainModelSelect.replaceChildren(new Option(name || 'Model list unavailable', name));
 }
 
 // Populate model dropdown with fetched models
