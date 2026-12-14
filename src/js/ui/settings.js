@@ -131,8 +131,6 @@ async function loadSettingsIntoModal() {
             adapterTypeSelect.dataset.userSet = '1';
             updateThinkingControlsVisibility(adapterTypeSelect.value, apiUrlInput.value.trim());
         }, { once: false });
-        // Setup thinking control event handlers
-        setupThinkingEventHandlers();
         // Setup system prompt event handlers
         setupSystemPromptEventHandlers();
 
@@ -406,11 +404,6 @@ async function loadSettingsIntoModal() {
 
 // Handle save settings
 async function handleSaveSettings() {
-    // Get provider-specific thinking settings
-    const enableThinkingAnthropic = document.getElementById('enableThinkingAnthropic');
-    const enableThinkingGoogle = document.getElementById('enableThinkingGoogle');
-    const thinkingBudgetGoogle = document.getElementById('thinkingBudgetGoogle');
-    
     const settings = {
         apiUrl: apiUrlInput.value.trim(),
         apiKey: apiKeyInput.value.trim(),
@@ -424,19 +417,7 @@ async function handleSaveSettings() {
             return Number.isFinite(v) && v > 0 ? v : 360;
         })(),
         // Provider-specific thinking settings
-        enableThinkingAnthropic: enableThinkingAnthropic.checked,
-        thinkingModeAnthropic: document.getElementById('thinkingModeAnthropic').value,
-        thinkingEffortAnthropic: document.getElementById('thinkingEffortAnthropic').value,
-        thinkingBudgetAnthropic: parseInt(document.getElementById('thinkingBudgetAnthropic').value),
-        enableThinkingGoogle: enableThinkingGoogle.checked,
-        thinkingModeGoogle: document.getElementById('thinkingModeGoogle').value,
-        thinkingBudgetGoogle: parseInt(thinkingBudgetGoogle.value),
-        thinkingLevelGoogle: document.getElementById('thinkingLevelGoogle').value,
         includeThoughtsGoogle: document.getElementById('includeThoughtsGoogle').checked,
-        enableThinkingOpenAI: document.getElementById('enableThinkingOpenAI').checked,
-        reasoningEffortOpenAI: document.getElementById('reasoningEffortOpenAI').value,
-        enableThinkingLlama: document.getElementById('enableThinkingLlama').checked,
-        thinkingBudgetLlama: parseInt(document.getElementById('thinkingBudgetLlama').value),
         reasoningFormatLlama: document.getElementById('reasoningFormatLlama').value,
         
         // System prompt settings
@@ -1032,210 +1013,8 @@ window.showCustomConfirm = showCustomConfirm;
 // Delete selected profile
 // Load provider-specific thinking settings
 function loadProviderThinkingSettings(settings) {
-    // --- Anthropic ---
-    const enableThinkingAnthropic = document.getElementById('enableThinkingAnthropic');
-    const thinkingModeGroupAnthropic = document.getElementById('thinkingModeGroupAnthropic');
-    const thinkingModeAnthropic = document.getElementById('thinkingModeAnthropic');
-    const thinkingEffortGroupAnthropic = document.getElementById('thinkingEffortGroupAnthropic');
-    const thinkingEffortAnthropic = document.getElementById('thinkingEffortAnthropic');
-    const thinkingBudgetGroupAnthropic = document.getElementById('thinkingBudgetGroupAnthropic');
-    const thinkingBudgetAnthropic = document.getElementById('thinkingBudgetAnthropic');
-    const thinkingBudgetValueAnthropic = document.getElementById('thinkingBudgetValueAnthropic');
-
-    if (enableThinkingAnthropic) {
-        enableThinkingAnthropic.checked = settings.enableThinkingAnthropic;
-        const mode = settings.thinkingModeAnthropic || 'adaptive';
-        thinkingModeAnthropic.value = mode;
-        thinkingModeGroupAnthropic.style.display = enableThinkingAnthropic.checked ? 'block' : 'none';
-        thinkingEffortGroupAnthropic.style.display = mode === 'effort' ? 'block' : 'none';
-        thinkingBudgetGroupAnthropic.style.display = mode === 'budget_tokens' ? 'block' : 'none';
-        thinkingEffortAnthropic.value = settings.thinkingEffortAnthropic || 'medium';
-        const budgetVal = settings.thinkingBudgetAnthropic || 8192;
-        thinkingBudgetAnthropic.value = budgetVal;
-        thinkingBudgetValueAnthropic.textContent = budgetVal;
-        updatePresetButtons('thinkingBudgetAnthropic', budgetVal);
-    }
-
-    // --- Google ---
-    const enableThinkingGoogle = document.getElementById('enableThinkingGoogle');
-    const includeThoughtsGoogle = document.getElementById('includeThoughtsGoogle');
-    const thinkingModeGroupGoogle = document.getElementById('thinkingModeGroupGoogle');
-    const thinkingModeGoogle = document.getElementById('thinkingModeGoogle');
-    const thinkingBudgetGroupGoogle = document.getElementById('thinkingBudgetGroupGoogle');
-    const thinkingBudgetGoogle = document.getElementById('thinkingBudgetGoogle');
-    const thinkingBudgetValueGoogle = document.getElementById('thinkingBudgetValueGoogle');
-    const thinkingLevelGroupGoogle = document.getElementById('thinkingLevelGroupGoogle');
-    const thinkingLevelGoogle = document.getElementById('thinkingLevelGoogle');
-
-    if (enableThinkingGoogle) {
-        enableThinkingGoogle.checked = settings.enableThinkingGoogle;
-        includeThoughtsGoogle.checked = settings.includeThoughtsGoogle !== false;
-        const googleMode = settings.thinkingModeGoogle || 'thinkingBudget';
-        thinkingModeGoogle.value = googleMode;
-        thinkingModeGroupGoogle.style.display = enableThinkingGoogle.checked ? 'block' : 'none';
-        thinkingBudgetGroupGoogle.style.display = googleMode === 'thinkingBudget' ? 'block' : 'none';
-        thinkingLevelGroupGoogle.style.display = googleMode === 'thinkingLevel' ? 'block' : 'none';
-        const googleBudgetValue = settings.thinkingBudgetGoogle !== undefined ? settings.thinkingBudgetGoogle : -1;
-        thinkingBudgetGoogle.value = googleBudgetValue;
-        thinkingBudgetValueGoogle.textContent = googleBudgetValue === -1 || googleBudgetValue === '-1' ? 'Auto' : googleBudgetValue;
-        thinkingLevelGoogle.value = settings.thinkingLevelGoogle || 'medium';
-        updateGooglePresetButtons(googleBudgetValue);
-    }
-
-    // --- OpenAI ---
-    const enableThinkingOpenAI = document.getElementById('enableThinkingOpenAI');
-    const reasoningEffortOpenAI = document.getElementById('reasoningEffortOpenAI');
-    const thinkingEffortGroupOpenAI = document.getElementById('thinkingEffortGroupOpenAI');
-
-    if (enableThinkingOpenAI) {
-        enableThinkingOpenAI.checked = settings.enableThinkingOpenAI || false;
-        reasoningEffortOpenAI.value = settings.reasoningEffortOpenAI || 'medium';
-        thinkingEffortGroupOpenAI.style.display = enableThinkingOpenAI.checked ? 'block' : 'none';
-    }
-
-    // --- llama-server ---
-    const enableThinkingLlama = document.getElementById('enableThinkingLlama');
-    const thinkingBudgetGroupLlama = document.getElementById('thinkingBudgetGroupLlama');
-    const thinkingBudgetLlama = document.getElementById('thinkingBudgetLlama');
-    const thinkingBudgetValueLlama = document.getElementById('thinkingBudgetValueLlama');
-    const reasoningFormatLlama = document.getElementById('reasoningFormatLlama');
-
-    if (enableThinkingLlama) {
-        enableThinkingLlama.checked = settings.enableThinkingLlama || false;
-        const llamaBudget = settings.thinkingBudgetLlama !== undefined ? settings.thinkingBudgetLlama : -1;
-        thinkingBudgetLlama.value = llamaBudget;
-        thinkingBudgetValueLlama.textContent = llamaBudget === -1 || llamaBudget === '-1' ? 'Auto' : llamaBudget === 0 || llamaBudget === '0' ? 'Off' : llamaBudget;
-        reasoningFormatLlama.value = settings.reasoningFormatLlama || 'auto';
-        thinkingBudgetGroupLlama.style.display = enableThinkingLlama.checked ? 'block' : 'none';
-    }
-}
-
-// Setup event handlers for thinking controls
-function setupThinkingEventHandlers() {
-    // --- Anthropic ---
-    const enableThinkingAnthropic = document.getElementById('enableThinkingAnthropic');
-    const thinkingModeGroupAnthropic = document.getElementById('thinkingModeGroupAnthropic');
-    const thinkingModeAnthropic = document.getElementById('thinkingModeAnthropic');
-    const thinkingEffortGroupAnthropic = document.getElementById('thinkingEffortGroupAnthropic');
-    const thinkingBudgetGroupAnthropic = document.getElementById('thinkingBudgetGroupAnthropic');
-    const thinkingBudgetAnthropic = document.getElementById('thinkingBudgetAnthropic');
-    const thinkingBudgetValueAnthropic = document.getElementById('thinkingBudgetValueAnthropic');
-
-    if (enableThinkingAnthropic) {
-        enableThinkingAnthropic.addEventListener('change', () => {
-            thinkingModeGroupAnthropic.style.display = enableThinkingAnthropic.checked ? 'block' : 'none';
-        });
-    }
-    if (thinkingModeAnthropic) {
-        thinkingModeAnthropic.addEventListener('change', () => {
-            const mode = thinkingModeAnthropic.value;
-            thinkingEffortGroupAnthropic.style.display = mode === 'effort' ? 'block' : 'none';
-            thinkingBudgetGroupAnthropic.style.display = mode === 'budget_tokens' ? 'block' : 'none';
-        });
-    }
-    if (thinkingBudgetAnthropic && thinkingBudgetValueAnthropic) {
-        thinkingBudgetAnthropic.addEventListener('input', () => {
-            thinkingBudgetValueAnthropic.textContent = thinkingBudgetAnthropic.value;
-            updatePresetButtons('thinkingBudgetAnthropic', thinkingBudgetAnthropic.value);
-        });
-    }
-
-    // --- Google ---
-    const enableThinkingGoogle = document.getElementById('enableThinkingGoogle');
-    const thinkingModeGroupGoogle = document.getElementById('thinkingModeGroupGoogle');
-    const thinkingModeGoogle = document.getElementById('thinkingModeGoogle');
-    const thinkingBudgetGroupGoogle = document.getElementById('thinkingBudgetGroupGoogle');
-    const thinkingLevelGroupGoogle = document.getElementById('thinkingLevelGroupGoogle');
-    const thinkingBudgetGoogle = document.getElementById('thinkingBudgetGoogle');
-    const thinkingBudgetValueGoogle = document.getElementById('thinkingBudgetValueGoogle');
-
-    if (enableThinkingGoogle) {
-        enableThinkingGoogle.addEventListener('change', () => {
-            thinkingModeGroupGoogle.style.display = enableThinkingGoogle.checked ? 'block' : 'none';
-        });
-    }
-    if (thinkingModeGoogle) {
-        thinkingModeGoogle.addEventListener('change', () => {
-            const mode = thinkingModeGoogle.value;
-            thinkingBudgetGroupGoogle.style.display = mode === 'thinkingBudget' ? 'block' : 'none';
-            thinkingLevelGroupGoogle.style.display = mode === 'thinkingLevel' ? 'block' : 'none';
-        });
-    }
-    if (thinkingBudgetGoogle && thinkingBudgetValueGoogle) {
-        thinkingBudgetGoogle.addEventListener('input', () => {
-            const value = thinkingBudgetGoogle.value;
-            thinkingBudgetValueGoogle.textContent = value === '-1' ? 'Auto' : value;
-            updateGooglePresetButtons(value);
-        });
-    }
-
-    // --- OpenAI ---
-    const enableThinkingOpenAI = document.getElementById('enableThinkingOpenAI');
-    const thinkingEffortGroupOpenAI = document.getElementById('thinkingEffortGroupOpenAI');
-
-    if (enableThinkingOpenAI && thinkingEffortGroupOpenAI) {
-        enableThinkingOpenAI.addEventListener('change', () => {
-            thinkingEffortGroupOpenAI.style.display = enableThinkingOpenAI.checked ? 'block' : 'none';
-        });
-    }
-
-    // --- llama-server ---
-    const enableThinkingLlama = document.getElementById('enableThinkingLlama');
-    const thinkingBudgetGroupLlama = document.getElementById('thinkingBudgetGroupLlama');
-    const thinkingBudgetLlama = document.getElementById('thinkingBudgetLlama');
-    const thinkingBudgetValueLlama = document.getElementById('thinkingBudgetValueLlama');
-
-    if (enableThinkingLlama && thinkingBudgetGroupLlama) {
-        enableThinkingLlama.addEventListener('change', () => {
-            thinkingBudgetGroupLlama.style.display = enableThinkingLlama.checked ? 'block' : 'none';
-        });
-    }
-    if (thinkingBudgetLlama && thinkingBudgetValueLlama) {
-        thinkingBudgetLlama.addEventListener('input', () => {
-            const v = thinkingBudgetLlama.value;
-            thinkingBudgetValueLlama.textContent = v === '-1' ? 'Auto' : v === '0' ? 'Off' : v;
-            updatePresetButtons('thinkingBudgetLlama', v);
-        });
-    }
-
-    // Preset buttons
-    const budgetPresets = document.querySelectorAll('.budget-preset');
-    budgetPresets.forEach(button => {
-        button.addEventListener('click', () => {
-            const target = button.dataset.target;
-            const value = parseInt(button.dataset.value);
-            const slider = document.getElementById(target);
-            const valueDisplay = document.getElementById(target.replace('Budget', 'BudgetValue'));
-
-            if (slider && valueDisplay) {
-                slider.value = value;
-                if (target === 'thinkingBudgetGoogle') {
-                    valueDisplay.textContent = value === -1 ? 'Auto' : value;
-                } else {
-                    valueDisplay.textContent = value;
-                }
-                updatePresetButtons(target, value);
-            }
-        });
-    });
-}
-
-// Update preset button active states for any provider
-function updatePresetButtons(targetId, currentValue) {
-    const presets = document.querySelectorAll(`[data-target="${targetId}"]`);
-    presets.forEach(preset => {
-        const presetValue = parseInt(preset.dataset.value);
-        if (presetValue === parseInt(currentValue)) {
-            preset.classList.add('active');
-        } else {
-            preset.classList.remove('active');
-        }
-    });
-}
-
-// Legacy function for backwards compatibility
-function updateGooglePresetButtons(currentValue) {
-    updatePresetButtons('thinkingBudgetGoogle', currentValue);
+    document.getElementById('includeThoughtsGoogle').checked = settings.includeThoughtsGoogle !== false;
+    document.getElementById('reasoningFormatLlama').value = settings.reasoningFormatLlama || 'auto';
 }
 
 // Load system prompt settings
@@ -1291,12 +1070,10 @@ function updateAdapterTypeFromUrl(url) {
 }
 
 function updateThinkingControlsVisibility(adapterType, apiUrl) {
-    const anthropicSection = document.querySelector('.thinking-section[data-provider="anthropic"]');
     const googleSection = document.querySelector('.thinking-section[data-provider="google"]');
-    const openaiSection = document.querySelector('.thinking-section[data-provider="openai"]');
     const llamaSection = document.querySelector('.thinking-section[data-provider="llama-server"]');
 
-    if (!anthropicSection || !googleSection || !openaiSection || !llamaSection) return;
+    if (!googleSection || !llamaSection) return;
 
     // Resolve effective provider: explicit adapter type takes priority, fall back to URL inference
     let provider = adapterType;
@@ -1308,11 +1085,8 @@ function updateThinkingControlsVisibility(adapterType, apiUrl) {
         else provider = 'openai-compatible';
     }
 
-    anthropicSection.style.display = provider === 'anthropic' ? 'block' : 'none';
     googleSection.style.display = provider === 'google' ? 'block' : 'none';
-    openaiSection.style.display = provider === 'openai' ? 'block' : 'none';
     llamaSection.style.display = provider === 'llama-server' ? 'block' : 'none';
-    // openai-compatible shows nothing — no thinking params
 
     logger.info(`[SETTINGS] Thinking controls showing: ${provider}`);
 }

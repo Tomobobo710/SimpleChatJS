@@ -339,24 +339,6 @@ select.btn option {
 
 /* Legacy thinking mode controls - keeping for compatibility */
 
-.budget-input-container {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    margin-top: 5px;
-}
-
-.budget-input-container input[type="range"] {
-    flex: 1;
-    min-width: 200px;
-}
-
-.budget-input-container span {
-    min-width: 60px;
-    font-weight: bold;
-    color: var(--text); /* was var(--text-secondary), which was never defined → fell back to this inherited value */
-}
-
 /* Win98 Style Checkboxes */
 input[type="checkbox"] {
     width: 13px;
@@ -641,10 +623,6 @@ input[type="checkbox"]:disabled {
     padding-left: 15px;
 }
 
-.thinking-section[data-provider="anthropic"] {
-    --thinking-color: #ff6b35;
-}
-
 .thinking-section[data-provider="google"] {
     --thinking-color: #4285f4;
 }
@@ -652,46 +630,6 @@ input[type="checkbox"]:disabled {
 /* Unified thinking section headings */
 .thinking-section h3 {
     color: var(--thinking-color);
-}
-
-/* Unified thinking budget groups */
-.thinking-budget-group {
-    margin-top: 10px;
-    padding: 10px;
-    background-color: var(--bg-panel);
-    border-radius: 4px;
-    border: 1px solid var(--border-strong);
-}
-
-/* Unified budget presets */
-.budget-presets {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    margin-top: 8px;
-    align-items: center;
-}
-
-.budget-preset {
-    padding: 4px 8px;
-    background: var(--border);
-    border: 1px solid var(--border-strong);
-    border-radius: 4px;
-    font-size: 12px;
-    cursor: pointer;
-    transition: all 0.2s ease;
-    color: var(--text-soft);
-}
-
-.budget-preset:hover {
-    background: var(--bg-elevated);
-    border-color: var(--thinking-color);
-}
-
-.budget-preset.active {
-    background: var(--thinking-color);
-    border-color: var(--thinking-color);
-    color: white;
 }
 
 /* System prompts section */

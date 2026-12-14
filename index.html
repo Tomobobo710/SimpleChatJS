@@ -268,155 +268,26 @@
 
                 <!-- Thinking Tab -->
                 <div id="thinkingTab" class="tab-content">
-                    <!-- Anthropic Thinking Section -->
-                    <div class="settings-section thinking-section" data-provider="anthropic">
-                        <h3>Anthropic (Claude) Thinking</h3>
-                        <div class="checkbox-group">
-                            <input type="checkbox" id="enableThinkingAnthropic" />
-                            <label for="enableThinkingAnthropic">Enable Thinking Mode</label>
-                        </div>
-                        <p class="setting-description">Extended reasoning for Claude models. Choose the mode that matches your model generation.</p>
-
-                        <div id="thinkingModeGroupAnthropic" style="display: none;">
-                            <label for="thinkingModeAnthropic">Thinking Mode:</label>
-                            <select id="thinkingModeAnthropic">
-                                <option value="adaptive">Adaptive — model decides depth (Opus 4.6+, Sonnet 4.6, modern)</option>
-                                <option value="effort">Effort — explicit level (Fable 5, Mythos 5, Opus 4.8+)</option>
-                                <option value="budget_tokens">Budget tokens — fixed limit (Haiku 4.5, Opus 4.5, legacy)</option>
-                            </select>
-
-                            <div id="thinkingEffortGroupAnthropic" style="display: none;">
-                                <label for="thinkingEffortAnthropic">Effort:</label>
-                                <select id="thinkingEffortAnthropic">
-                                    <option value="low">Low</option>
-                                    <option value="medium" selected>Medium</option>
-                                    <option value="high">High</option>
-                                    <option value="xhigh">XHigh</option>
-                                    <option value="max">Max</option>
-                                </select>
-                            </div>
-
-                            <div id="thinkingBudgetGroupAnthropic" style="display: none;">
-                                <label for="thinkingBudgetAnthropic">Budget (tokens):</label>
-                                <div class="budget-input-container">
-                                    <input type="range" id="thinkingBudgetAnthropic" min="1024" max="32000" step="1024" value="8192">
-                                    <span id="thinkingBudgetValueAnthropic">8192</span>
-                                </div>
-                                <div class="budget-presets">
-                                    <button type="button" class="budget-preset" data-target="thinkingBudgetAnthropic" data-value="1024">1K</button>
-                                    <button type="button" class="budget-preset" data-target="thinkingBudgetAnthropic" data-value="4096">4K</button>
-                                    <button type="button" class="budget-preset" data-target="thinkingBudgetAnthropic" data-value="8192">8K</button>
-                                    <button type="button" class="budget-preset" data-target="thinkingBudgetAnthropic" data-value="16384">16K</button>
-                                    <button type="button" class="budget-preset" data-target="thinkingBudgetAnthropic" data-value="32000">32K</button>
-                                </div>
-                                <p class="setting-description">Range: 1024–32000 tokens. Must be less than max_tokens.</p>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Google Thinking Section -->
+                    <!-- Only settings the backend reads live here. Thinking effort is the dropdown
+                         under the message box. -->
                     <div class="settings-section thinking-section" data-provider="google">
                         <h3>Google (Gemini) Thinking</h3>
-                        <div class="checkbox-group">
-                            <input type="checkbox" id="enableThinkingGoogle" />
-                            <label for="enableThinkingGoogle">Enable Thinking Mode</label>
-                        </div>
                         <div class="checkbox-group">
                             <input type="checkbox" id="includeThoughtsGoogle" checked />
                             <label for="includeThoughtsGoogle">Include thoughts in response</label>
                         </div>
-                        <p class="setting-description">Controls Gemini's internal reasoning. Choose the API mode that matches your model generation.</p>
-
-                        <div id="thinkingModeGroupGoogle" style="display: none;">
-                            <label for="thinkingModeGoogle">API Mode:</label>
-                            <select id="thinkingModeGoogle">
-                                <option value="thinkingBudget">Budget tokens (Gemini 2.5)</option>
-                                <option value="thinkingLevel">Thinking level (Gemini 3.x)</option>
-                            </select>
-
-                            <div id="thinkingBudgetGroupGoogle">
-                                <label for="thinkingBudgetGoogle">Thinking Budget (tokens):</label>
-                                <div class="budget-input-container">
-                                    <input type="range" id="thinkingBudgetGoogle" min="-1" max="32768" step="512" value="8192">
-                                    <span id="thinkingBudgetValueGoogle">8192</span>
-                                </div>
-                                <div class="budget-presets">
-                                    <button type="button" class="budget-preset" data-target="thinkingBudgetGoogle" data-value="0">Off (0)</button>
-                                    <button type="button" class="budget-preset" data-target="thinkingBudgetGoogle" data-value="-1">Auto (-1)</button>
-                                    <button type="button" class="budget-preset" data-target="thinkingBudgetGoogle" data-value="4096">4K</button>
-                                    <button type="button" class="budget-preset" data-target="thinkingBudgetGoogle" data-value="8192">8K</button>
-                                    <button type="button" class="budget-preset" data-target="thinkingBudgetGoogle" data-value="16384">16K</button>
-                                    <button type="button" class="budget-preset" data-target="thinkingBudgetGoogle" data-value="32768">32K</button>
-                                </div>
-                                <p class="setting-description">Range: 128–32768. Use 0 to disable (Flash only), -1 for auto.</p>
-                            </div>
-
-                            <div id="thinkingLevelGroupGoogle" style="display: none;">
-                                <label for="thinkingLevelGoogle">Thinking Level:</label>
-                                <select id="thinkingLevelGoogle">
-                                    <option value="low">Low</option>
-                                    <option value="medium" selected>Medium</option>
-                                    <option value="high">High</option>
-                                </select>
-                                <p class="setting-description">Gemini 3 Pro only supports low and high (not medium).</p>
-                            </div>
-                        </div>
                     </div>
 
-                    <!-- llama-server Thinking Section -->
                     <div class="settings-section thinking-section" data-provider="llama-server">
                         <h3>llama-server Thinking</h3>
-                        <div class="checkbox-group">
-                            <input type="checkbox" id="enableThinkingLlama" />
-                            <label for="enableThinkingLlama">Enable Thinking</label>
-                        </div>
-                        <p class="setting-description">Controls reasoning token allocation per request. Works with DeepSeek-R1, QwQ, Qwen3, and other reasoning-capable models.</p>
-
-                        <div id="thinkingBudgetGroupLlama" style="display: none;">
-                            <label for="thinkingBudgetLlama">Budget Tokens:</label>
-                            <div class="budget-input-container">
-                                <input type="range" id="thinkingBudgetLlama" min="-1" max="32768" step="512" value="-1">
-                                <span id="thinkingBudgetValueLlama">Auto</span>
-                            </div>
-                            <div class="budget-presets">
-                                <button type="button" class="budget-preset" data-target="thinkingBudgetLlama" data-value="-1">Auto (-1)</button>
-                                <button type="button" class="budget-preset" data-target="thinkingBudgetLlama" data-value="0">Off (0)</button>
-                                <button type="button" class="budget-preset" data-target="thinkingBudgetLlama" data-value="4096">4K</button>
-                                <button type="button" class="budget-preset" data-target="thinkingBudgetLlama" data-value="8192">8K</button>
-                                <button type="button" class="budget-preset" data-target="thinkingBudgetLlama" data-value="16384">16K</button>
-                                <button type="button" class="budget-preset" data-target="thinkingBudgetLlama" data-value="32768">32K</button>
-                            </div>
-
-                            <label for="reasoningFormatLlama">Reasoning Format:</label>
-                            <select id="reasoningFormatLlama">
-                                <option value="auto">Auto</option>
-                                <option value="deepseek">DeepSeek (separate reasoning_content field)</option>
-                                <option value="deepseek-legacy">DeepSeek Legacy (&lt;think&gt; tags)</option>
-                                <option value="none">None (unparsed)</option>
-                            </select>
-                            <p class="setting-description">How reasoning tokens are returned. Use "DeepSeek" to get thinking blocks in the UI.</p>
-                        </div>
-                    </div>
-
-                    <!-- OpenAI Reasoning Section -->
-                    <div class="settings-section thinking-section" data-provider="openai">
-                        <h3>OpenAI Reasoning</h3>
-                        <div class="checkbox-group">
-                            <input type="checkbox" id="enableThinkingOpenAI" />
-                            <label for="enableThinkingOpenAI">Enable Reasoning</label>
-                        </div>
-                        <p class="setting-description">Sets reasoning effort for o-series and GPT-5 models. Has no effect on non-reasoning models.</p>
-
-                        <div id="thinkingEffortGroupOpenAI" style="display: none;">
-                            <label for="reasoningEffortOpenAI">Reasoning Effort:</label>
-                            <select id="reasoningEffortOpenAI">
-                                <option value="low">Low</option>
-                                <option value="medium" selected>Medium</option>
-                                <option value="high">High</option>
-                                <option value="xhigh">XHigh (GPT-5.5+)</option>
-                            </select>
-                            <p class="setting-description">Sent as <code>reasoning_effort</code> in the Chat Completions API.</p>
-                        </div>
+                        <label for="reasoningFormatLlama">Reasoning Format:</label>
+                        <select id="reasoningFormatLlama">
+                            <option value="auto">Auto</option>
+                            <option value="deepseek">DeepSeek (separate reasoning_content field)</option>
+                            <option value="deepseek-legacy">DeepSeek Legacy (&lt;think&gt; tags)</option>
+                            <option value="none">None (unparsed)</option>
+                        </select>
+                        <p class="setting-description">How reasoning tokens are returned. Use "DeepSeek" to get thinking blocks in the UI.</p>
                     </div>
 
                     <!-- Thinking Display Section -->
