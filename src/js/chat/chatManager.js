@@ -784,6 +784,7 @@ function getBottomBarState() {
 
 // Update bottom bar label based on current state
 function updateBottomBar() {
+    window.updateGoalButton?.();
     const bar = document.getElementById("sidebarBottomBar");
     const label = document.getElementById("bottomBarLabel");
     const backBtn = document.getElementById("bottomBarBackBtn");

@@ -76,6 +76,9 @@ db.exec(`CREATE TABLE IF NOT EXISTS projects (
             // and history filtering.
             db.exec("CREATE INDEX IF NOT EXISTS idx_messages_chat_turn ON messages(chat_id, turn_id)");
             db.exec("CREATE INDEX IF NOT EXISTS idx_messages_chat_parent ON messages(chat_id, parent_turn_id)");
+            // Row order within a chat (goal laps are id ranges); the second finds compactions.
+            db.exec("CREATE INDEX IF NOT EXISTS idx_messages_chat ON messages(chat_id)");
+            db.exec("CREATE INDEX IF NOT EXISTS idx_messages_chat_type ON messages(chat_id, turn_type)");
 
             // Persisted branch navigation selections per chat. Keys are
             // `${chatId}::parentKey` (parentKey = 'root' or a turn_id).
@@ -102,6 +105,36 @@ db.exec(`CREATE TABLE IF NOT EXISTS projects (
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP
             )`);
             db.exec("CREATE INDEX IF NOT EXISTS idx_checkpoints_chat ON checkpoints(chat_id, created_at)");
+
+            // Goal mode: a goal is a loop over its own chat (hidden from the chat list).
+            db.exec(`CREATE TABLE IF NOT EXISTS goals (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                chat_id TEXT NOT NULL,
+                config TEXT NOT NULL,
+                status TEXT NOT NULL,
+                reason TEXT,
+                queued TEXT NOT NULL DEFAULT '[]',
+                last_turn_id TEXT,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )`);
+            db.exec(`CREATE TABLE IF NOT EXISTS goal_laps (
+                goal_id TEXT NOT NULL,
+                number INTEGER NOT NULL,
+                request_turn_id TEXT,
+                response_turn_id TEXT,
+                status TEXT NOT NULL,
+                error TEXT,
+                files_changed INTEGER,
+                title TEXT,
+                after_message_id INTEGER NOT NULL DEFAULT 0,
+                before_commit TEXT,
+                after_commit TEXT,
+                started_at TEXT NOT NULL,
+                ended_at TEXT,
+                PRIMARY KEY (goal_id, number)
+            )`);
 
             log("[DB] Database initialized successfully");
             resolve();

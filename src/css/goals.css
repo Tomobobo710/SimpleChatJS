@@ -1,0 +1,47 @@
+/* Goal mode */
+.manage-goal-btn { margin: 6px 8px; }
+.goal-sidebar, .goal-main { display: none; }
+.aim-container.goal-view .chat-sidebar:not(.goal-sidebar),
+.aim-container.goal-view .chat-main:not(.goal-main) { display: none; }
+.aim-container.goal-view .chat-sidebar.goal-sidebar,
+.aim-container.goal-view .chat-main.goal-main { display: flex; flex-direction: column; }
+.goal-main { position: relative; min-width: 0; min-height: 0; color: var(--text); background: var(--bg-app); }
+.goal-main .context-meter { padding: 0 10px; }
+
+.goal-sidebar-head { display: flex; gap: 6px; padding: 8px; }
+.goal-list { flex: 1; overflow-y: auto; }
+.goal-item, .goal-lap-item { padding: 8px 10px; cursor: pointer; border-bottom: 1px solid var(--border); color: var(--text); }
+.goal-item:hover, .goal-lap-item:hover,
+.goal-item.active, .goal-lap-item.active { background: var(--navy-select); color: var(--navy-text); }
+.goal-item-title, .goal-lap-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.goal-item-meta, .goal-lap-meta { font-size: 12px; color: var(--text-muted); }
+
+.goal-header { padding: 10px 14px; border-bottom: 1px solid var(--border); display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.goal-header-text { flex: 1; min-width: 200px; }
+.goal-header-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: bold; }
+.goal-body { flex: 1; min-height: 0; display: flex; }
+.goal-laps { width: 240px; flex-shrink: 0; overflow-y: auto; border-right: 1px solid var(--border); }
+.goal-lap-view { flex: 1; min-width: 0; overflow-y: auto; padding: 10px 14px; }
+/* Edit, retry and branches act on a chat, not on a goal. The debug toggle stays. */
+.goal-lap-view .action-buttons, .goal-lap-view .nav-btn, .goal-lap-view .branch-nav { display: none; }
+.goal-lap-tools { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+.goal-note { color: var(--text-dim); padding: 6px 0; }
+.goal-message-row { display: flex; gap: 6px; padding: 8px; border-top: 1px solid var(--border); }
+.goal-message-row textarea { flex: 1; }
+
+.goal-form { overflow-y: auto; padding: 14px; max-width: 900px; width: 100%; box-sizing: border-box; }
+.goal-form label { display: block; margin: 10px 0 4px; color: var(--text-soft); }
+.goal-form textarea, .goal-form input[type="number"], .goal-form select, .goal-message-row textarea {
+    background: var(--bg-mid); color: var(--text); border: 1px solid var(--border-strong); padding: 6px; font: inherit; }
+.goal-form textarea { width: 100%; box-sizing: border-box; resize: vertical; }
+.goal-limits { display: flex; flex-wrap: wrap; gap: 12px; }
+.goal-limits input { width: 90px; }
+.goal-preview { white-space: pre-wrap; background: var(--bg-deep); border: 1px solid var(--border); padding: 8px; }
+.goal-warning { border: 1px solid var(--accent-yellow); padding: 8px; margin: 10px 0; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.goal-actions { display: flex; gap: 8px; margin-top: 14px; }
+
+.goal-bar { padding: 8px 10px; }
+
+@media (max-width: 600px) {
+    .goal-laps { width: 130px; }
+}

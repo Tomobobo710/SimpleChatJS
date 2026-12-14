@@ -223,6 +223,24 @@ function createCheckpoint(chatId, projectDir, message) {
     });
 }
 
+// Commit whatever is on disk and return HEAD, so two snapshots can be compared.
+function snapshot(chatId, projectDir, message) {
+    if (!loadConfig().enabled || !isGitAvailable()) return Promise.resolve(null);
+    return enqueue(chatId, async () => {
+        const git = await initShadowRepo(chatId, projectDir);
+        await stageAll(git);
+        await git.commit(message);
+        return (await git.raw(['rev-parse', 'HEAD'])).trim();
+    });
+}
+
+function countChangedFiles(chatId, projectDir, from, to) {
+    return enqueue(chatId, async () => {
+        const git = await initShadowRepo(chatId, projectDir);
+        return (await git.diffSummary([`${from}..${to}`])).files.length;
+    });
+}
+
 function restoreCheckpoint(chatId, projectDir, commitHash) {
     return enqueue(chatId, async () => {
         const git = await initShadowRepo(chatId, projectDir);
@@ -314,6 +332,8 @@ module.exports = {
     saveConfig,
     createCheckpoint,
     maybeCreateCheckpoint,
+    snapshot,
+    countChangedFiles,
     restoreCheckpoint,
     getDiff,
     deleteChatCheckpoints,

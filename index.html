@@ -47,6 +47,8 @@
                 </div>
             </div>
             
+            <button id="manageGoalBtn" class="btn manage-goal-btn" style="display: none;">Manage Project Goal</button>
+
             <!-- Sidebar bottom bar -->
             <div id="sidebarBottomBar" class="sidebar-bottom-bar">
                 <div class="bottom-bar-left">
@@ -138,6 +140,16 @@
                 </div>
             </div>
         </div>
+
+        <!-- Goal screen: its own sidebar and main area, shown instead of the chat ones -->
+        <div class="chat-sidebar goal-sidebar" id="goalSidebar">
+            <div class="goal-sidebar-head">
+                <button id="goalBackBtn" class="btn">Back to chats</button>
+                <button id="goalNewBtn" class="btn">New goal</button>
+            </div>
+            <div id="goalList" class="goal-list"></div>
+        </div>
+        <div class="chat-main goal-main" id="goalMain"></div>
 
         </div>
         
@@ -698,6 +710,7 @@
     
     <!-- Main application -->
     <script src="src/js/utils/simpleSyntax.js"></script>
+    <script src="src/js/ui/goalPanel.js"></script>
     <script src="src/js/app/main.js"></script>
 </body>
 </html>

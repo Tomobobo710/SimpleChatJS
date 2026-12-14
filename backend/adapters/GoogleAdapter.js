@@ -221,6 +221,8 @@ class GoogleAdapter extends BaseResponseAdapter {
                     
                     // Handle finish reason
                     if (candidate.finishReason) {
+                        if (candidate.finishReason === 'MAX_TOKENS') response.truncated = true;
+                        if (candidate.finishReason === 'STOP') response.finished = true;
                         response.setComplete(true);
                     }
                     

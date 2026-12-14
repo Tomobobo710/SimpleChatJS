@@ -59,37 +59,7 @@ function initializeElements() {
     saveMcpConfigBtn = document.getElementById('saveMcpConfig');
     testMcpConfigBtn = document.getElementById('testMcpConfig');
         
-    // Sidebar toggle (narrow layout)
-    const sidebarToggleBtn = document.getElementById('sidebarToggleBtn');
-    const chatSidebar = document.getElementById('chatSidebar');
-    const sidebarOverlay = document.getElementById('sidebarOverlay');
-
-    function openSidebar() {
-        chatSidebar.classList.add('sidebar-open');
-        sidebarOverlay.classList.add('sidebar-open');
-    }
-    function closeSidebar() {
-        chatSidebar.classList.remove('sidebar-open');
-        sidebarOverlay.classList.remove('sidebar-open');
-    }
-
-    if (sidebarToggleBtn) {
-        sidebarToggleBtn.addEventListener('click', () => {
-            chatSidebar.classList.contains('sidebar-open') ? closeSidebar() : openSidebar();
-        });
-    }
-    if (sidebarOverlay) {
-        sidebarOverlay.addEventListener('click', closeSidebar);
-    }
-
-    // Close sidebar when a chat is selected in narrow layout
-    if (chatSidebar) {
-        chatSidebar.addEventListener('click', (e) => {
-            if (window.innerWidth <= 600 && e.target.closest('.chat-item, .project-item')) {
-                closeSidebar();
-            }
-        });
-    }
+    setupSidebarToggle();
 
     // Log level selector
     const logLevelSelect = document.getElementById('logLevel');
@@ -102,6 +72,36 @@ function initializeElements() {
             setLogLevel(e.target.value);
         });
     }
+}
+
+// The ☰ button, on every screen header, shows or hides the sidebar (the chat and goal
+// screens share the choice). Wide windows collapse it and remember; narrow windows slide it
+// over the content and always start closed.
+function setupSidebarToggle() {
+    const container = document.querySelector('.aim-container');
+    const overlay = document.getElementById('sidebarOverlay');
+    const narrow = window.matchMedia('(max-width: 600px)');
+    const setOpen = (open) => {
+        container.classList.toggle('sidebar-open', open);
+        overlay.classList.toggle('sidebar-open', open);
+    };
+
+    document.addEventListener('click', (e) => {
+        if (e.target.closest('.sidebar-toggle-btn')) {
+            if (narrow.matches) return setOpen(!container.classList.contains('sidebar-open'));
+            const hidden = container.classList.toggle('sidebar-hidden');
+            fetch(`${API_BASE}/api/ui-state`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sidebar_hidden: hidden }) });
+        } else if (narrow.matches && e.target.closest('.chat-item, .project-item, .goal-item, #goalNewBtn, #goalBackBtn, #manageGoalBtn')) {
+            setOpen(false); // something was picked from the drawer
+        }
+    });
+    overlay.addEventListener('click', () => setOpen(false));
+    narrow.addEventListener('change', () => setOpen(false));
+
+    fetch(`${API_BASE}/api/ui-state`)
+        .then((r) => r.json())
+        .then((state) => container.classList.toggle('sidebar-hidden', state.sidebar_hidden === true))
+        .catch((error) => logger.warn('[SIDEBAR] Could not restore state:', error));
 }
 
 // Setup event listeners

@@ -908,7 +908,7 @@ h6.md-heading { font-size: 14px; font-weight: 600; color: var(--text-dim); }
 
 /* Sidebar toggle button — hidden on wide layouts */
 .sidebar-toggle-btn {
-    display: none;
+    display: block;
     flex-shrink: 0;
     background: none;
     border: none;
@@ -931,12 +931,15 @@ h6.md-heading { font-size: 14px; font-weight: 600; color: var(--text-dim); }
     background: rgba(0, 0, 0, 0.5);
 }
 
+/* Wide layout — the toggle collapses the sidebar. */
+@media (min-width: 601px) {
+    .aim-container.sidebar-hidden .chat-sidebar {
+        display: none !important;
+    }
+}
+
 /* Narrow layout — sidebar becomes an overlay drawer */
 @media (max-width: 600px) {
-    .sidebar-toggle-btn {
-        display: block;
-    }
-
     .chat-sidebar {
         position: fixed;
         top: 0;
@@ -948,7 +951,7 @@ h6.md-heading { font-size: 14px; font-weight: 600; color: var(--text-dim); }
         transition: transform 0.2s ease;
     }
 
-    .chat-sidebar.sidebar-open {
+    .aim-container.sidebar-open .chat-sidebar {
         transform: translateX(0);
     }
 

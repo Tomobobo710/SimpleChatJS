@@ -69,6 +69,8 @@ class OpenAIAdapter extends BaseResponseAdapter {
                     const dataStr = line.slice(6);
                     
                     if (dataStr === '[DONE]') {
+                        // Providers that give no finish_reason still end this way.
+                        if (!response.failed) response.finished = true;
                         response.setComplete(true);
                         continue;
                     }
@@ -79,6 +81,16 @@ class OpenAIAdapter extends BaseResponseAdapter {
                         // skipping chunks without a delta.
                         if (data.usage) {
                             response.setUsage(data.usage);
+                        }
+
+                        const finishReason = data.choices?.[0]?.finish_reason;
+                        if (data.error || ['error', 'content_filter'].includes(finishReason)) {
+                            response.failed = true;
+                            response.finished = false;
+                        } else if (finishReason === 'length') {
+                            response.truncated = true;
+                        } else if (finishReason) {
+                            response.finished = true;
                         }
 
                         const delta = data.choices?.[0]?.delta;

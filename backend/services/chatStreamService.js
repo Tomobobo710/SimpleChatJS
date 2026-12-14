@@ -207,7 +207,7 @@ async function cancelInFlightRequest(requestId) {
 // turn ends where it is, the compaction pair hangs off it, and the response continues in a
 // new turn under the compaction response. Returns { messages, turnInfo } for the
 // continuation, or null to carry on unchanged.
-async function maybeCompactMidTurn(chatId, turnInfo, requestId, res, tools, effort) {
+async function maybeCompactMidTurn(chatId, turnInfo, requestId, res, tools, effort, silenceMs) {
     const s = getCurrentSettings() || {};
     if (s.autoCompactEnabled !== true || !chatId || !turnInfo?.turn_id) return null;
     if (compactionFailed.has(requestId)) return null;
@@ -223,7 +223,7 @@ async function maybeCompactMidTurn(chatId, turnInfo, requestId, res, tools, effo
         const emit = (type, data) => { if (!res.destroyed) writeSSEEvent(res, type, data); };
         const onClose = () => cancelCompaction(requestId);
         res.once('close', onClose);
-        const result = await compactChat(chatId, { anchorTurnId: turnInfo.turn_id, requestId, tools, effort, emit });
+        const result = await compactChat(chatId, { anchorTurnId: turnInfo.turn_id, requestId, tools, effort, emit, silenceMs });
         res.off('close', onClose);
         if (result.reason === 'cancelled') return { cancelled: true };
         if (!result.ok) {
@@ -525,8 +525,11 @@ async function executeStreamingLoop(
         checkpointOnResponseEnd(chatId, cwd, turnInfo);
     });
 
+    let lostReason = "The connection dropped mid-reply";
     const apiReq = httpModule.request(options, (apiRes) => {
         inFlightState.apiReq = apiReq;
+        // A connection that dies mid-reply never emits 'end'; hand it to the error path.
+        apiRes.on("close", () => { if (!apiRes.complete) apiReq.emit("error", new Error(lostReason)); });
         if (inFlightState.destroyWhenCreated) {
             apiReq.destroy();
         }
@@ -694,6 +697,11 @@ async function executeStreamingLoop(
                 if (requestId) inFlightRequests.delete(requestId);
                 return;
             }
+            // With no one watching, a reply cut short must not pass as finished.
+            if (req.body?.require_finish && !unifiedResponse.finished && !unifiedResponse.truncated) {
+                apiReq.emit("error", new Error("The provider ended the reply before it was finished"));
+                return;
+            }
             inFlightState.saved = true;
             if (requestId) inFlightRequests.delete(requestId);
 
@@ -840,6 +848,12 @@ saveMessage(chatId, errorMessage, turnInfo, "connection_error")
         // Snapshot project files even on connection error — tools from a
         // prior round in this turn may have modified files.
         checkpointOnResponseEnd(chatId, cwd, turnInfo);
+    });
+
+    // Set only by callers with no one watching. Times the provider, not tools.
+    if (req.body?.silence_ms) apiReq.setTimeout(req.body.silence_ms, () => {
+        lostReason = `The provider was silent for ${req.body.silence_ms / 60000} minute(s)`;
+        apiReq.destroy(new Error(lostReason));
     });
 
     const actualRequestPayload = JSON.stringify(requestData);
@@ -1163,7 +1177,7 @@ async function executeToolCallsAndContinue(
         return;
     }
 
-    const continuation = await maybeCompactMidTurn(chatId, turnInfo, requestId, res, tools, req.body?.effort);
+    const continuation = await maybeCompactMidTurn(chatId, turnInfo, requestId, res, tools, req.body?.effort, req.body?.silence_ms);
     if (continuation?.cancelled) {
         steerBreakRequested.delete(requestId);
         if (!res.destroyed) res.end();

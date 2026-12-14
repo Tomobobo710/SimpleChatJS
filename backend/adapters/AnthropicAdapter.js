@@ -205,6 +205,9 @@ class AnthropicAdapter extends BaseResponseAdapter {
                             response.setComplete(true);
                         }
                         
+                        if (data.delta?.stop_reason === 'max_tokens') response.truncated = true;
+                        if (['end_turn', 'stop_sequence', 'tool_use'].includes(data.delta?.stop_reason)) response.finished = true;
+
                         // Usage: input and cache counts arrive on message_start, the final
                         // output count on message_delta. Cached tokens are not part of
                         // input_tokens but do occupy the context window.

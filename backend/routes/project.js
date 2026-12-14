@@ -60,10 +60,11 @@ router.post('/projects', (req, res) => {
 });
 
 // Delete a project (orphan all its chats)
-router.delete('/projects/:id', (req, res) => {
+router.delete('/projects/:id', async (req, res) => {
     const projectId = req.params.id;
     
     try {
+        await require('../services/goalService').releaseProject(projectId);
         const tx = db.transaction(() => {
             db.prepare('UPDATE chats SET project_id = NULL WHERE project_id = ?').run(projectId);
             db.prepare('DELETE FROM projects WHERE id = ?').run(projectId);

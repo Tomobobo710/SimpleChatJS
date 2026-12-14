@@ -39,7 +39,7 @@ function compactionPrompt() {
 // Reuses the adapter's request conversion + streaming chunk parser (processChunk),
 // so it handles every provider the normal response path does. onDelta lets callers
 // forward the summary to the UI live (SSE), the same way tool dropdowns stream.
-async function requestSummary(messages, { tools, effort }, onDelta, signal) {
+async function requestSummary(messages, { tools, effort, silenceMs = 0 }, onDelta, signal) {
     // The same settings a chat turn is built with, so the cached prefix still matches.
     const settings = { ...getCurrentSettings(), thinkingEffort: effort || "default" };
     await refreshLlamaServerDetection(settings.apiUrl);
@@ -90,7 +90,10 @@ async function requestSummary(messages, { tools, effort }, onDelta, signal) {
             }
         };
 
+        let lostReason = "The connection dropped before the summary finished";
         const apiReq = transport.request(options, (apiRes) => {
+            // A connection that dies mid-reply never emits 'end'.
+            apiRes.on("close", () => { if (!apiRes.complete) reject(new Error(lostReason)); });
             if (apiRes.statusCode !== 200) {
                 let errRaw = "";
                 apiRes.on("data", (c) => (errRaw += c));
@@ -112,10 +115,17 @@ async function requestSummary(messages, { tools, effort }, onDelta, signal) {
                 if (response.timings) log(`[COMPACT] Summary prompt: ${response.timings.cache_n} tokens cached, ${response.timings.prompt_n} processed`);
                 const text = (response.content || "").trim();
                 if (!text) return reject(new Error("Summary provider returned empty text"));
+                // Half a summary must not replace the conversation.
+                if (response.truncated) return reject(new Error("The summary was cut off by the reply limit"));
+                if (!response.finished) return reject(new Error("The provider ended the summary before it was finished"));
                 resolve(text);
             });
         });
         apiReq.on("error", reject);
+        if (silenceMs) apiReq.setTimeout(silenceMs, () => {
+            lostReason = "The provider went silent";
+            apiReq.destroy(new Error(lostReason));
+        });
         apiReq.write(body);
         apiReq.end();
     });
@@ -287,7 +297,7 @@ function copyMessage(m) {
 // Run a compaction for a chat on the branch ending at `anchorTurnId` (default: the newest
 // turn). `tools` and `effort` must match what chat turns are sent with. `promptOverride` is an
 // edited prompt from Edit & Retry on a compaction request. Returns { ok, record, reason }.
-async function runCompactChat(chatId, { anchorTurnId = null, requestId = null, promptOverride = null, tools = [], effort = null, emit = null, signal = null } = {}) {
+async function runCompactChat(chatId, { anchorTurnId = null, requestId = null, promptOverride = null, tools = [], effort = null, emit = null, signal = null, keepNothing = false, silenceMs = 0 } = {}) {
     // Progress events go to the request's tool channel, or to `emit` when the caller has a
     // stream of its own (mid-response compaction).
     const send = emit || ((type, data) => { if (requestId) addToolEvent(requestId, { type, data }); });
@@ -302,7 +312,9 @@ async function runCompactChat(chatId, { anchorTurnId = null, requestId = null, p
 
     const { estimateTokens } = require("./contextUsageService");
     const lastStep = view.findLastIndex((m) => m.role === "assistant" && measuredTokens(m.id));
-    const cut = keptFrom(view, await keepBudget(), measuredTokens, estimateTokens(view.slice(lastStep + 1)));
+    // keepNothing: the provider already rejected this size, so fold all of it.
+    const cut = keepNothing ? view.length
+        : keptFrom(view, await keepBudget(), measuredTokens, estimateTokens(view.slice(lastStep + 1)));
     if (cut === null) return { ok: false, reason: "nothing_to_compact" };
 
     // The summary reads the whole conversation; the newest steps are also copied after it.
@@ -333,7 +345,7 @@ async function runCompactChat(chatId, { anchorTurnId = null, requestId = null, p
     let summary;
     let reasoning = "";
     try {
-        summary = await requestSummary([...view, { role: "user", content: promptShell }], { tools, effort }, (delta, kind) => {
+        summary = await requestSummary([...view, { role: "user", content: promptShell }], { tools, effort, silenceMs }, (delta, kind) => {
             if (kind === "reasoning") reasoning += delta;
             send(kind === "reasoning" ? "compaction_reasoning" : "compaction_delta", { text: delta });
         }, signal);

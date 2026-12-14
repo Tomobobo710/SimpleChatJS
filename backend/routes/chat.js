@@ -126,10 +126,12 @@ router.get("/chats", (req, res) => {
         ) bm ON c.id = bm.chat_id AND bm.rn = 1
     `;
 
+    // Goal chats have their own screen.
+    query += " WHERE c.id NOT IN (SELECT chat_id FROM goals)";
     if (project_id) {
-        query += " WHERE c.project_id = ?";
+        query += " AND c.project_id = ?";
     } else if (freeform === "true") {
-        query += " WHERE c.project_id IS NULL";
+        query += " AND c.project_id IS NULL";
     }
     query += " ORDER BY c.updated_at DESC";
 
