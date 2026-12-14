@@ -175,9 +175,9 @@ const PROVIDERS = [
     }
 ];
 
-// llama-server is first-class: detected by probing its native /props endpoint once per
-// base URL. The result is cached; canHandle() is synchronous, so callers that need a
-// fresh answer await refreshLlamaServerDetection() first.
+// llama-server is first-class: detected by probing its native /props endpoint. The answer is
+// remembered per base URL until settings or the profile change; canHandle() is synchronous,
+// so callers that need an answer await refreshLlamaServerDetection() first.
 const llamaServerByUrl = new Map();
 
 function llamaServerRoot(apiUrl) {
@@ -192,16 +192,22 @@ function isLlamaServerUrl(apiUrl) {
 async function refreshLlamaServerDetection(apiUrl) {
     const root = llamaServerRoot(apiUrl);
     if (!root || !/^https?:\/\//i.test(root)) return false;
+    if (llamaServerByUrl.has(root)) return llamaServerByUrl.get(root);
     try {
         const res = await fetch(`${root}/props`, { signal: AbortSignal.timeout(1500) });
         const body = res.ok ? await res.json().catch(() => null) : null;
         const isLlama = !!(body && body.default_generation_settings);
-        llamaServerByUrl.set(root, isLlama);
+        // A server that is starting up or erroring (5xx) has not answered the question.
+        if (res.status < 500) llamaServerByUrl.set(root, isLlama);
         return isLlama;
     } catch (_) {
-        // Unreachable: don't cache, so a server that starts later is picked up.
+        // Unreachable: don't remember, so a server that starts later is picked up.
         return false;
     }
+}
+
+function forgetLlamaServerDetection() {
+    llamaServerByUrl.clear();
 }
 
 /**
@@ -276,6 +282,7 @@ module.exports = {
     PROVIDERS,
     detectProvider,
     refreshLlamaServerDetection,
+    forgetLlamaServerDetection,
     getProviderById,
     buildModelsRequestOptions,
     buildTestConnectionRequestOptions

@@ -331,7 +331,7 @@ async function runCompaction(chatId, { anchorTurnId, promptOverride = null, retr
             // empty_history / nothing_to_compact: no request was persisted; clear the UI.
             const reasonText = {
                 empty_history: "this chat is empty.",
-                nothing_to_compact: "the whole chat is within your kept-turns count — nothing older to fold. Lower \"Keep recent turns\" in the Tokens tab to compact.",
+                nothing_to_compact: "the whole chat fits within Keep recent context. Lower it in the Tokens tab to compact.",
             }[result.reason] || `compaction did not run (${result.reason}).`;
             if (live) live.remove();
             showError(`Compact: ${reasonText}`);

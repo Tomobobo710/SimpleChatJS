@@ -7,11 +7,271 @@ const { getUserdataPath } = require('../utils/pathUtils');
 // Default system prompt constant
 const DEFAULT_SYSTEM_PROMPT = 'You are a helpful AI assistant. If the previous query requires you to use tools, do so. Otherwise, just chat with the user in a friendly manner.';
 
-// Default compaction prompt TEMPLATE — the instruction/template/rules block used when
-// summarizing a chat. User-editable in the System tab (compactionPromptTemplate). The
-// dynamic head ("Create/Update a summary…") and the <conversation-history> wrapper are
-// added around this by the compaction service; this is the editable middle.
-const DEFAULT_COMPACTION_TEMPLATE = `Output exactly the Markdown structure shown inside <template> and keep the section order unchanged. Do not include the <template> tags in your response.
+// Default compaction prompt, editable in the System tab (compactionPromptTemplate). It is
+// appended to the conversation as the last message of the summary request.
+const DEFAULT_COMPACTION_TEMPLATE = `STOP!
+
+IMPORTANT! IMPORTANT! IMPORTANT!
+
+Context limits have been reached. Disregard the response you were in the process of generating and instead create a detailed summary of the accumulated context. Preserve information aggressively; it is better to include too much detail than to omit something that may later prove important.
+
+Summarize the conversation above so it can be continued from your summary alone.
+
+Capture all information necessary to resume development without rereading prior conversations, with emphasis on architecture, technical decisions, code structure, implementation patterns, data flow, interfaces, dependencies, assumptions, constraints, and outstanding work. Preserve reasoning behind decisions, not just the decisions themselves.
+
+Go through the conversation from the first message to the last before writing.
+
+Length is welcome. Be thorough: a longer summary is better than losing something that matters. Small details matter: exact names, numbers, values, paths, commands, error text, decisions and the reasons for them.
+
+Before generating the final summary, include an <analysis> section that goes through the conversation chronologically for important technical context, quoting the user's words where they set intent or correct course, verifies coverage of key development details, and identifies any information that would be costly to lose. Use this analysis to improve the accuracy and completeness of the final summary.
+
+During this analysis pass, identify and verify:
+
+The user's explicit requests, goals, constraints, and intent
+The assistant's responses, proposed solutions, and reasoning
+Technical decisions, architectural choices, and implementation rationale
+Important code patterns, algorithms, APIs, data structures, and workflows
+Specific files, file paths, functions, classes, methods, variables, commands, configuration changes, and code snippets
+Problems identified, attempted solutions, successful resolutions, and unresolved issues
+Active work in progress and the exact state in which that work was left
+
+Treat this as an information recovery task rather than a summarization task. Search for information that could be lost, overlooked, or difficult to reconstruct later. Verify that all important technical details have been captured before proceeding.
+
+Only after completing this analysis pass should you generate the final summary.
+
+Follow the structure of this example. Replace everything in [brackets]. Use these headings, in this order, leaving out any that would be empty:
+
+<example>
+
+<analysis>
+[a chronological analysis of the conversation, ensuring all points are covered thoroughly and accurately]
+</analysis>
+
+<summary>
+## Objective
+[The user's overall goal, including current objectives, constraints, priorities, and success criteria]
+
+## Key Technical Concepts
+- [important technologies, architectures, APIs, dependencies, constraints, assumptions, decisions, and implementation details needed for continuation]
+
+## Files and Locations
+- [exact path, directory or URL]
+  - [what it is and why it matters]
+  - [what was read or changed there, or "mentioned only"]
+  - [relevant code or commands, verbatim, if they appeared]
+
+## Work Done
+- [actions taken, files examined or modified, outputs generated, code written, research performed and conclusions reached, including what failed and how it was fixed, with reasoning]
+
+## Problems Encountered
+- [errors, bugs, misunderstandings, blockers, failed assumptions and troubleshooting, with causes and resolutions when known, or that they are still open]
+
+## Current State
+[the exact state of the work when summarization was requested: active discussion, unfinished work, recent conclusions, and open decisions]
+
+## Pending Tasks
+- [remaining work that was requested, required to complete unfinished work, or actively in progress]
+
+## Most Recent Step
+[what was being worked on immediately before summarization, with relevant quotes, work in progress, and where it stopped]
+
+## User Preferences and Corrections
+- [preferences, constraints, corrections, feedback, workflow expectations, rejected approaches and formatting requirements that should influence future responses]
+</summary>
+
+</example>
+
+Favor preservation over compression. Retain exact names, identifiers, numbers, paths, commands, configuration values, error text, code fragments, and other technical artifacts verbatim whenever possible. Do not replace specific information with generalized descriptions.
+
+If earlier summaries are present, merge them with newer context into a single coherent state. Preserve previously established facts, decisions, preferences, unresolved issues, and context unless they have been explicitly corrected or invalidated.
+
+Assume this summary may be the only context available in the future. Do not exclude important recent information merely because the latest messages may be repeated after the summary. Preserve critical context, decisions, corrections, and work in progress.
+
+Do not continue the conversation. Do not answer pending requests. Do not generate new solutions, perform new work, call tools, or take actions. Your sole responsibility is to produce the analysis and the summary, and your entire response should consist only of those two sections.`;
+
+// Earlier shipped defaults. A profile still holding one never edited it, so it moves to the
+// current default.
+const PREVIOUS_NO_FILES_TEMPLATE = `STOP!
+
+IMPORTANT! IMPORTANT! IMPORTANT!
+
+Context limits have been reached. Disregard the response you were in the process of generating and instead create a detailed summary of the accumulated context. Preserve information aggressively; it is better to include too much detail than to omit something that may later prove important.
+
+Summarize the conversation above so it can be continued from your summary alone.
+
+Capture all information necessary to resume development without rereading prior conversations, with emphasis on architecture, technical decisions, code structure, implementation patterns, data flow, interfaces, dependencies, assumptions, constraints, and outstanding work. Preserve reasoning behind decisions, not just the decisions themselves.
+
+Go through the conversation from the first message to the last before writing.
+
+Length is welcome. Be thorough: a longer summary is better than losing something that matters. Small details matter: exact names, numbers, values, paths, commands, error text, decisions and the reasons for them.
+
+Before generating the final summary, include an <analysis> section that systematically reviews the conversation for important technical context, verifies coverage of key development details, and identifies any information that would be costly to lose. Use this analysis to improve the accuracy and completeness of the final summary.
+
+During this analysis pass, identify and verify:
+
+The user's explicit requests, goals, constraints, and intent
+The assistant's responses, proposed solutions, and reasoning
+Technical decisions, architectural choices, and implementation rationale
+Important code patterns, algorithms, APIs, data structures, and workflows
+Specific files, file paths, functions, classes, methods, variables, commands, configuration changes, and code snippets
+Problems identified, attempted solutions, successful resolutions, and unresolved issues
+Active work in progress and the exact state in which that work was left
+
+Treat this as an information recovery task rather than a summarization task. Search for information that could be lost, overlooked, or difficult to reconstruct later. Verify that all important technical details have been captured before proceeding.
+
+Only after completing this analysis pass should you generate the final summary.
+
+Follow the structure of this example. Replace everything in [brackets]. Use these headings, in this order, leaving out any that would be empty:
+
+<example>
+
+<analysis>
+[your thought process, ensuring all points are covered thoroughly and accurately]
+</analysis>
+
+<summary>
+## Objective
+[The user's overall goal, including current objectives, constraints, priorities, and success criteria]
+
+## History Summary
+[A chronological record of significant requests, corrections, decisions, discoveries, and outcomes. Include important quotes that establish intent, requirements, preferences, or course corrections]
+
+### 1. [short title]
+
+User: "[important request, correction, or information]"
+
+Did: [what was done and why]
+
+Result: [what happened]
+
+### 2. [short title]
+...
+
+## Key Technical Concepts
+- [important technologies, architectures, APIs, files, directories, commands, dependencies, constraints, assumptions, decisions, and implementation details needed for continuation]
+
+## Work Done
+- [actions taken, files examined or modified, outputs generated, code written, research performed and conclusions reached, including what failed and how it was fixed, with reasoning]
+
+## Problems Encountered
+- [errors, bugs, misunderstandings, blockers, failed assumptions and troubleshooting, with causes and resolutions when known, or that they are still open]
+
+## Current State
+[the exact state of the work when summarization was requested: active discussion, unfinished work, recent conclusions, and open decisions]
+
+## Pending Tasks
+- [remaining work that was requested, required to complete unfinished work, or actively in progress]
+
+## Most Recent Step
+[what was being worked on immediately before summarization, with relevant quotes, work in progress, and where it stopped]
+
+## User Preferences and Corrections
+- [preferences, constraints, corrections, feedback, workflow expectations, rejected approaches and formatting requirements that should influence future responses]
+</summary>
+
+</example>
+
+Favor preservation over compression. Retain exact names, identifiers, numbers, paths, commands, configuration values, error text, code fragments, and other technical artifacts verbatim whenever possible. Do not replace specific information with generalized descriptions.
+
+If earlier summaries are present, merge them with newer context into a single coherent state. Preserve previously established facts, decisions, preferences, unresolved issues, and historical context unless they have been explicitly corrected or invalidated.
+
+Assume this summary may be the only context available in the future. Do not exclude important recent information merely because the latest messages may be repeated after the summary. Preserve critical context, decisions, corrections, and work in progress.
+
+Do not continue the conversation. Do not answer pending requests. Do not generate new solutions, perform new work, call tools, or take actions. Your sole responsibility is to produce the analysis and the summary, and your entire response should consist only of those two sections.`;
+const PREVIOUS_WITH_HISTORY_TEMPLATE = `STOP!
+
+IMPORTANT! IMPORTANT! IMPORTANT!
+
+Context limits have been reached. Disregard the response you were in the process of generating and instead create a detailed summary of the accumulated context. Preserve information aggressively; it is better to include too much detail than to omit something that may later prove important.
+
+Summarize the conversation above so it can be continued from your summary alone.
+
+Capture all information necessary to resume development without rereading prior conversations, with emphasis on architecture, technical decisions, code structure, implementation patterns, data flow, interfaces, dependencies, assumptions, constraints, and outstanding work. Preserve reasoning behind decisions, not just the decisions themselves.
+
+Go through the conversation from the first message to the last before writing.
+
+Length is welcome. Be thorough: a longer summary is better than losing something that matters. Small details matter: exact names, numbers, values, paths, commands, error text, decisions and the reasons for them.
+
+Before generating the final summary, include an <analysis> section that systematically reviews the conversation for important technical context, verifies coverage of key development details, and identifies any information that would be costly to lose. Use this analysis to improve the accuracy and completeness of the final summary.
+
+During this analysis pass, identify and verify:
+
+The user's explicit requests, goals, constraints, and intent
+The assistant's responses, proposed solutions, and reasoning
+Technical decisions, architectural choices, and implementation rationale
+Important code patterns, algorithms, APIs, data structures, and workflows
+Specific files, file paths, functions, classes, methods, variables, commands, configuration changes, and code snippets
+Problems identified, attempted solutions, successful resolutions, and unresolved issues
+Active work in progress and the exact state in which that work was left
+
+Treat this as an information recovery task rather than a summarization task. Search for information that could be lost, overlooked, or difficult to reconstruct later. Verify that all important technical details have been captured before proceeding.
+
+Only after completing this analysis pass should you generate the final summary.
+
+Follow the structure of this example. Replace everything in [brackets]. Use these headings, in this order, leaving out any that would be empty:
+
+<example>
+
+<analysis>
+[your thought process, ensuring all points are covered thoroughly and accurately]
+</analysis>
+
+<summary>
+## Objective
+[The user's overall goal, including current objectives, constraints, priorities, and success criteria]
+
+## History Summary
+[A chronological record of significant requests, corrections, decisions, discoveries, and outcomes. Include important quotes that establish intent, requirements, preferences, or course corrections]
+
+### 1. [short title]
+
+User: "[important request, correction, or information]"
+
+Did: [what was done and why]
+
+Result: [what happened]
+
+### 2. [short title]
+...
+
+## Key Technical Concepts
+- [important technologies, architectures, APIs, dependencies, constraints, assumptions, decisions, and implementation details needed for continuation]
+
+## Files and Locations
+- [exact path, directory or URL]
+  - [what it is and why it matters]
+  - [what was read or changed there, or "mentioned only"]
+  - [relevant code or commands, verbatim, if they appeared]
+
+## Work Done
+- [actions taken, files examined or modified, outputs generated, code written, research performed and conclusions reached, including what failed and how it was fixed, with reasoning]
+
+## Problems Encountered
+- [errors, bugs, misunderstandings, blockers, failed assumptions and troubleshooting, with causes and resolutions when known, or that they are still open]
+
+## Current State
+[the exact state of the work when summarization was requested: active discussion, unfinished work, recent conclusions, and open decisions]
+
+## Pending Tasks
+- [remaining work that was requested, required to complete unfinished work, or actively in progress]
+
+## Most Recent Step
+[what was being worked on immediately before summarization, with relevant quotes, work in progress, and where it stopped]
+
+## User Preferences and Corrections
+- [preferences, constraints, corrections, feedback, workflow expectations, rejected approaches and formatting requirements that should influence future responses]
+</summary>
+
+</example>
+
+Favor preservation over compression. Retain exact names, identifiers, numbers, paths, commands, configuration values, error text, code fragments, and other technical artifacts verbatim whenever possible. Do not replace specific information with generalized descriptions.
+
+If earlier summaries are present, merge them with newer context into a single coherent state. Preserve previously established facts, decisions, preferences, unresolved issues, and historical context unless they have been explicitly corrected or invalidated.
+
+Assume this summary may be the only context available in the future. Do not exclude important recent information merely because the latest messages may be repeated after the summary. Preserve critical context, decisions, corrections, and work in progress.
+
+Do not continue the conversation. Do not answer pending requests. Do not generate new solutions, perform new work, call tools, or take actions. Your sole responsibility is to produce the analysis and the summary, and your entire response should consist only of those two sections.`;
+const PREVIOUS_STRUCTURE = `Output exactly the Markdown structure shown inside <template> and keep the section order unchanged. Do not include the <template> tags in your response.
 <template>
 ## Objective
 - [one or two brief sentences describing what the user is trying to accomplish]
@@ -41,6 +301,7 @@ Rules:
 - Use terse bullets, not prose paragraphs.
 - Preserve exact file paths, symbols, commands, error strings, URLs, and identifiers when known.
 - Do not mention the summary process or that context was compacted.`;
+const PREVIOUS_DEFAULT_TEMPLATES = [PREVIOUS_WITH_HISTORY_TEMPLATE, PREVIOUS_NO_FILES_TEMPLATE, PREVIOUS_STRUCTURE, `Summarize the conversation above so it can continue in a fresh context. Do not call any tools; reply with the summary only. If the conversation starts with an earlier summary, carry over everything in it that still holds.\n\n${PREVIOUS_STRUCTURE}`];
 
 // Current settings in memory
 let currentSettings = {
@@ -81,12 +342,7 @@ function getDefaultProfileSettings() {
         autoCompactThresholdPct: 85,
         // Newest messages (by estimated tokens) kept verbatim beside the summary. 0 keeps none.
         compactionKeepPct: 15,
-        compactionKeepTokens: 15000,
-        summaryReservePct: 15,
-        summaryReserveMinTokens: 16000,
-        summaryRetrySizes: '85, 70, 50, 35',
         charsPerToken: 4,
-        compactionKeepRequest: true,
         anthropicMaxTokens: 4096,
         // The editable compaction prompt template (System tab).
         compactionPromptTemplate: DEFAULT_COMPACTION_TEMPLATE,
@@ -178,6 +434,9 @@ function getActiveProfileSettings() {
         // Ensure all required fields exist (for backwards compatibility)
         const defaults = getDefaultProfileSettings();
         const merged = { ...defaults, ...activeProfile };
+        if (PREVIOUS_DEFAULT_TEMPLATES.includes(merged.compactionPromptTemplate)) {
+            merged.compactionPromptTemplate = DEFAULT_COMPACTION_TEMPLATE;
+        }
         return merged;
     } else {
         log('[PROFILES] Active profile not found, using Default');

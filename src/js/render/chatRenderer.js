@@ -1477,7 +1477,6 @@ class ChatRenderer {
                     keptTurnIds: startData.keptTurnIds,
                     model: startData.model,
                     expandedPrompt: startData.expandedPrompt,
-                    note: startData.note,
                 } },
             }],
         };
@@ -1533,14 +1532,7 @@ class ChatRenderer {
             } },
             debugComplete: true,
         });
-        const element = this.renderTurn(rto, shouldScroll, branchMap);
-        if (meta.note && element) {
-            const note = document.createElement("div");
-            note.className = "compaction-fail-note";
-            note.textContent = meta.note;
-            (element.querySelector(".turn-content") || element).appendChild(note);
-        }
-        return element;
+        return this.renderTurn(rto, shouldScroll, branchMap);
     }
 
     // The compaction RESPONSE turn is SELF-CONTAINED: its messages are the summary

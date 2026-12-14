@@ -190,7 +190,7 @@ async function disconnectMcp() {
 }
 
 // Execute MCP tool
-async function executeMCPTool(toolName, args) {
+async function executeMCPTool(toolName, args, { signal } = {}) {
     if (!mcpConnected) {
         throw new Error('MCP not connected');
     }
@@ -206,7 +206,7 @@ async function executeMCPTool(toolName, args) {
     const result = await tool.client.callTool({
         name: tool.name,
         arguments: args
-    });
+    }, undefined, { signal });
     
     // Return the full raw MCP result as JSON - don't cherry-pick text
     const rawContent = JSON.stringify(result, null, 2);

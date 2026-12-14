@@ -2,7 +2,7 @@
 const express = require("express");
 const fs = require("fs");
 const { db } = require("../config/database");
-const { processRequest, cancelInFlightRequest, flagSteerBreak } = require("../services/chatStreamService");
+const { processRequest, cancelInFlightRequest, flagSteerBreak, buildChatTools } = require("../services/chatStreamService");
 const { saveMessage, setMessageDebugByTurn } = require("../services/messageRepository");
 const { getTurnInfo, deleteBranchSelections, loadBranchSelections, saveBranchSelections } = require("../services/turnService");
 const { compactChat, retryCompactionResponse } = require("../services/compactionService");
@@ -425,7 +425,7 @@ router.post("/message", async (req, res) => {
 // compactChat reads them. Returns the persisted compaction record for the client to reload.
 router.post("/chat/compact", async (req, res) => {
     try {
-        const { chat_id, anchor_turn_id, request_id, prompt_override } = req.body || {};
+        const { chat_id, anchor_turn_id, request_id, prompt_override, enabled_tools, effort } = req.body || {};
         if (!chat_id) {
             return res.status(400).json({ error: "chat_id is required" });
         }
@@ -438,6 +438,8 @@ router.post("/chat/compact", async (req, res) => {
             anchorTurnId: anchor_turn_id || null,
             requestId,
             promptOverride: prompt_override || null,
+            tools: buildChatTools(enabled_tools),
+            effort,
         });
         if (!result.ok) {
             return res.status(200).json({ success: false, reason: result.reason, request_id: requestId });
@@ -454,13 +456,15 @@ router.post("/chat/compact", async (req, res) => {
 // request_turn_id, request_id }. Streams over the same /api/tools SSE channel.
 router.post("/chat/compact/retry-response", async (req, res) => {
     try {
-        const { chat_id, request_turn_id, request_id } = req.body || {};
+        const { chat_id, request_turn_id, request_id, enabled_tools, effort } = req.body || {};
         if (!chat_id || !request_turn_id) {
             return res.status(400).json({ error: "chat_id and request_turn_id are required" });
         }
         const requestId = request_id || ('cmp_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9));
         initializeToolEvents(requestId);
-        const result = await retryCompactionResponse(chat_id, { requestTurnId: request_turn_id, requestId });
+        const result = await retryCompactionResponse(chat_id, {
+            requestTurnId: request_turn_id, requestId, tools: buildChatTools(enabled_tools), effort,
+        });
         if (!result.ok) {
             return res.status(200).json({ success: false, reason: result.reason, request_id: requestId });
         }

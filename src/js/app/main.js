@@ -160,6 +160,7 @@ async function onSubmitRequest(retryContent = null, retryAfterCompact = false) {
     const preservedContent = messageContent;
 
     setLoading(true);
+    let sentAfterTurnId = null; // the turn this message was sent after
 
     try {
         const history = await getChatHistory(currentChatId);
@@ -167,7 +168,7 @@ async function onSubmitRequest(retryContent = null, retryAfterCompact = false) {
 
         // Proactive auto-compaction: compact BEFORE the send would overflow, so the user
         // doesn't hit a context error first. Skipped on the overflow retry (already compacted).
-        if (!retryAfterCompact && await shouldAutoCompactBeforeSend(currentChatId, messageContent, parentTurnId)) {
+        if (!retryAfterCompact && await shouldAutoCompactBeforeSend(currentChatId, parentTurnId)) {
             setLoading(true);
             const meterEl = document.getElementById('contextMeter');
             if (meterEl) { meterEl.textContent = 'Auto-compacting…'; meterEl.className = 'context-meter warn'; meterEl.hidden = false; }
@@ -238,6 +239,7 @@ async function onSubmitRequest(retryContent = null, retryAfterCompact = false) {
             // skip the system prompt than to block the user's message.
         }
 
+        sentAfterTurnId = parentTurnId;
         const turnRequest = new TurnRequest({
             messages,
             parentTurnId,
@@ -254,7 +256,8 @@ async function onSubmitRequest(retryContent = null, retryAfterCompact = false) {
         if (!retryAfterCompact && isContextOverflowError(error) && autoCompactEnabled()) {
             logger.info(`[AUTO-COMPACT] Context overflow detected — compacting and retrying once.`);
             try {
-                const anchorTurnId = await getActiveTerminalTurnId(currentChatId);
+                // Summarize up to before the message that did not fit: that part already did.
+                const anchorTurnId = sentAfterTurnId || await getActiveTerminalTurnId(currentChatId);
                 const result = await runCompaction(currentChatId, { anchorTurnId });
                 if (result && result.success) {
                     // runCompaction already reloaded the chat. Retry the identical
@@ -274,23 +277,18 @@ async function onSubmitRequest(retryContent = null, retryAfterCompact = false) {
     }
 }
 
-// Proactive check: true when the chat's measured/estimated usage plus the new message would
-// cross the threshold% of the window.
-// Fails open (false) if the window is unknown or the usage fetch fails.
-async function shouldAutoCompactBeforeSend(chatId, messageContent, anchorTurnId) {
+// Proactive check: true when the model's own token count for this branch has reached the
+// threshold% of the window. Fails open (false) without a count, a window or the fetch.
+async function shouldAutoCompactBeforeSend(chatId, anchorTurnId) {
     const settings = window.cachedSettings() || {};
     if (settings.autoCompactEnabled !== true) return false;
     try {
         const res = await fetch(`${API_BASE}/api/chat/${chatId}/context-usage?turn=${encodeURIComponent(anchorTurnId || '')}`);
         if (!res.ok) return false;
         const u = await res.json();
-        if (!u.window) return false;
+        if (!u.window || !u.measured) return false;
         const pct = Number.isFinite(settings.autoCompactThresholdPct) ? settings.autoCompactThresholdPct : 85;
-        const limit = u.window * pct / 100;
-        // The meter does not include the message being sent yet: add it (chars/4).
-        const text = typeof messageContent === 'string' ? messageContent : JSON.stringify(messageContent || '');
-        const pending = Math.ceil(text.length / (Number(settings.charsPerToken) || 4));
-        return u.projected + pending >= limit;
+        return u.projected >= u.window * pct / 100;
     } catch (e) {
         logger.warn('[AUTO-COMPACT] Usage check failed; not compacting:', e);
         return false;

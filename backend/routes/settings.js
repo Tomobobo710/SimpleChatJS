@@ -32,10 +32,17 @@ const {
     buildModelsRequestOptions, 
     buildTestConnectionRequestOptions,
     detectProvider,
-    refreshLlamaServerDetection
+    refreshLlamaServerDetection,
+    forgetLlamaServerDetection
 } = require('../adapters/providerRegistry');
 
 const router = express.Router();
+
+// A settings or profile change may point somewhere new, so ask the server what it is again.
+router.post(['/settings', '/profiles/switch', '/profiles/save'], (req, res, next) => {
+    forgetLlamaServerDetection();
+    next();
+});
 
 // Get settings
 router.get('/settings', (req, res) => {

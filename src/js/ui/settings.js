@@ -7,8 +7,7 @@ let currentProfilesData = null;
 
 // Advanced Tokens-tab fields: [element id and setting name, default].
 const ADVANCED_NUMBERS = [
-    ['contextWindowOverride', 0], ['compactionKeepTokens', 15000], ['summaryReservePct', 15],
-    ['summaryReserveMinTokens', 16000], ['charsPerToken', 4],
+    ['contextWindowOverride', 0], ['charsPerToken', 4],
     ['anthropicMaxTokens', 4096],
 ];
 
@@ -16,8 +15,6 @@ function loadAdvancedSettings(settings) {
     for (const [name, fallback] of ADVANCED_NUMBERS) {
         document.getElementById(name).value = Number.isFinite(settings[name]) ? settings[name] : fallback;
     }
-    document.getElementById('summaryRetrySizes').value = settings.summaryRetrySizes ?? '85, 70, 50, 35';
-    document.getElementById('compactionKeepRequest').checked = settings.compactionKeepRequest !== false;
 }
 
 function readAdvancedSettings() {
@@ -26,8 +23,6 @@ function readAdvancedSettings() {
         const value = parseFloat(document.getElementById(name).value);
         values[name] = Number.isFinite(value) && value >= 0 ? value : fallback;
     }
-    values.summaryRetrySizes = document.getElementById('summaryRetrySizes').value.trim();
-    values.compactionKeepRequest = document.getElementById('compactionKeepRequest').checked;
     return values;
 }
 

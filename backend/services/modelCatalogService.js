@@ -35,24 +35,32 @@ function fetchCatalog() {
     });
 }
 
-async function loadCatalog() {
-    if (catalog) return catalog;
+let loading = null; // the fetch in progress, shared by callers
+
+async function fetchOrReadCache() {
     try {
-        catalog = await fetchCatalog();
+        const data = await fetchCatalog();
+        catalog = data;
         catalogSource = 'network';
-        fs.writeFileSync(CACHE_PATH(), JSON.stringify(catalog));
+        fs.writeFileSync(CACHE_PATH(), JSON.stringify(data));
         log('[MODEL-CATALOG] Loaded models.dev catalog from network');
+        return data;
     } catch (error) {
         log('[MODEL-CATALOG] models.dev fetch failed, using cached copy:', error.message);
         try {
             catalog = JSON.parse(fs.readFileSync(CACHE_PATH(), 'utf8'));
             catalogSource = 'cache';
+            return catalog;
         } catch (_) {
-            catalog = {};
-            catalogSource = null;
+            return {}; // nothing to keep: the next call tries again
         }
     }
-    return catalog;
+}
+
+async function loadCatalog() {
+    if (catalog) return catalog;
+    loading = loading || fetchOrReadCache().finally(() => { loading = null; });
+    return loading;
 }
 
 // { supported, toggle, levels } for one model, or null when the catalog doesn't list it.

@@ -339,6 +339,19 @@ class TurnRequest {
         let savedResponseTurn = null;
         let errorAlreadyHandled = false;
 
+        // After a Stop the browser has missed how things ended (a killed tool, the error
+        // row), so draw what the server saved.
+        const redrawStopped = async () => {
+            await streamEntry.stopping;
+            if (resumeSteers) resumeSteers();
+            if (toolEventSource) toolEventSource.close();
+            streamManager.unregister(activeChatId);
+            streamEntry.tempContainer.remove();
+            responseTurnDiv.remove();
+            if (currentChatId === activeChatId) await loadChatHistory(activeChatId);
+            return { savedResponseTurn, responseDebugData: null, processor, chatId: activeChatId };
+        };
+
         const drainBodyForError = async (response) => {
             let text = "";
             try { text = await response.text(); } catch (_) {}
@@ -474,6 +487,8 @@ class TurnRequest {
             // lost to a still-pending rAF).
             flushLiveRender();
 
+            if (streamEntry.stopping) return await redrawStopped();
+
             if (toolEventSource) toolEventSource.close();
             streamManager.unregister(activeChatId);
             if (typeof window.updateChatMessageCount === "function") window.updateChatMessageCount();
@@ -509,6 +524,7 @@ class TurnRequest {
 
             return { savedResponseTurn, responseDebugData, processor, chatId: activeChatId };
         } catch (error) {
+            if (streamEntry.stopping && !errorAlreadyHandled) return await redrawStopped();
             // After a mid-response compaction the chat already holds several turns, so
             // redraw what was saved instead of rebuilding one turn from the stream.
             if (compactedMidTurn && !errorAlreadyHandled) {

@@ -11,6 +11,7 @@ const os = require('os');
 const { log } = require('../utils/logger');
 const shellService = require('./shellService');
 const registry = require('./jobRegistryService');
+const { killTree, OWN_GROUP } = require('../utils/processTree');
 
 // Config lives alongside simple_tools_config.json's pattern but in its own
 // file, since this is a distinct service (see web-tool-plan.md section 8:
@@ -66,9 +67,7 @@ const liveProcesses = new Map(); // jobId -> ChildProcess
 
 registry.registerKillHandler('shell', (job) => {
     const child = liveProcesses.get(job.id);
-    if (child) {
-        try { child.kill(); } catch (_) {}
-    }
+    if (child) killTree(child);
     // finishJob is called from the child's own 'close' handler (started in
     // startBackgroundShell below), not here — status should reflect the
     // process actually dying, not the kill request being issued.
@@ -144,7 +143,7 @@ function startBackgroundShell({ command, chatId, cwd, shellInfo, config }) {
 
     let child;
     try {
-        child = spawn(shellArgs.shell, shellArgs.args, { windowsHide: true, cwd: resolvedCwd });
+        child = spawn(shellArgs.shell, shellArgs.args, { windowsHide: true, cwd: resolvedCwd, ...OWN_GROUP });
     } catch (error) {
         registry.finishJob(jobId, 'error', { error: error.message });
         throw error;
@@ -155,7 +154,7 @@ function startBackgroundShell({ command, chatId, cwd, shellInfo, config }) {
     let runtimeTimer = null;
     if (maxRuntimeSec > 0) {
         runtimeTimer = setTimeout(() => {
-            try { child.kill(); } catch (_) {}
+            killTree(child);
         }, maxRuntimeSec * 1000);
     }
 

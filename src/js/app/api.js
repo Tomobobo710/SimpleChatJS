@@ -366,6 +366,11 @@ async function saveCheckpointConfig(config) {
 // branch lineage (pass the terminal turn). Keep-mode/budget + estimation knobs live in
 // the settings profile (read server-side). Returns { success, record } or
 // { success:false, reason }.
+// The tools and effort a chat turn goes out with; a summary request must match them.
+function chatShape() {
+    return { enabled_tools: loadEnabledTools(), effort: window.getPromptEffort ? window.getPromptEffort() : 'default' };
+}
+
 async function compactChatContext(chatId, { anchorTurnId = null, requestId = null, promptOverride = null } = {}) {
     const response = await fetch(`${API_BASE}/api/chat/compact`, {
         method: "POST",
@@ -375,6 +380,7 @@ async function compactChatContext(chatId, { anchorTurnId = null, requestId = nul
             anchor_turn_id: anchorTurnId,
             request_id: requestId,
             prompt_override: promptOverride,
+            ...chatShape(),
         }),
     });
     if (!response.ok) {
@@ -391,7 +397,7 @@ async function retryCompactionResponse(chatId, { requestTurnId, requestId = null
     const response = await fetch(`${API_BASE}/api/chat/compact/retry-response`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ chat_id: chatId, request_turn_id: requestTurnId, request_id: requestId }),
+        body: JSON.stringify({ chat_id: chatId, request_turn_id: requestTurnId, request_id: requestId, ...chatShape() }),
     });
     if (!response.ok) {
         let msg = `HTTP ${response.status}`;

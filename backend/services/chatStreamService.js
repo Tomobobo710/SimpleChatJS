@@ -103,6 +103,7 @@ function validateToolCalls(toolCalls) {
 // (inFlightRequests), and while tools run between calls (activeResponses).
 const stoppedRequests = new Set();
 const activeResponses = new Map(); // requestId -> { chatId, turnInfo, cwd, recorded }
+const runningTools = new Map(); // requestId -> AbortController of the tool running now
 
 // Save the usual user_stopped error on the response turn, once.
 async function recordStopped(requestId) {
@@ -131,6 +132,11 @@ async function cancelInFlightRequest(requestId) {
         }
         // Tools are running, or the response has not reached the provider yet.
         stoppedRequests.add(requestId);
+        const tool = runningTools.get(requestId);
+        if (tool) {
+            tool.abort();
+            await tool.done; // its result is saved before the client redraws
+        }
         await recordStopped(requestId);
         return { found: activeResponses.has(requestId), reason: "stopped" };
     }
@@ -201,7 +207,7 @@ async function cancelInFlightRequest(requestId) {
 // turn ends where it is, the compaction pair hangs off it, and the response continues in a
 // new turn under the compaction response. Returns { messages, turnInfo } for the
 // continuation, or null to carry on unchanged.
-async function maybeCompactMidTurn(chatId, turnInfo, requestId, res) {
+async function maybeCompactMidTurn(chatId, turnInfo, requestId, res, tools, effort) {
     const s = getCurrentSettings() || {};
     if (s.autoCompactEnabled !== true || !chatId || !turnInfo?.turn_id) return null;
     if (compactionFailed.has(requestId)) return null;
@@ -211,13 +217,13 @@ async function maybeCompactMidTurn(chatId, turnInfo, requestId, res) {
     try {
         const u = await getContextUsage(chatId, turnInfo.turn_id);
         const pct = Number.isFinite(s.autoCompactThresholdPct) ? s.autoCompactThresholdPct : 85;
-        if (!u.window || u.projected < u.window * pct / 100) return null;
+        if (!u.window || !u.measured || u.projected < u.window * pct / 100) return null;
 
         // On the response stream, so the client sees these in order with the response.
         const emit = (type, data) => { if (!res.destroyed) writeSSEEvent(res, type, data); };
         const onClose = () => cancelCompaction(requestId);
         res.once('close', onClose);
-        const result = await compactChat(chatId, { anchorTurnId: turnInfo.turn_id, requestId, continuing: true, emit });
+        const result = await compactChat(chatId, { anchorTurnId: turnInfo.turn_id, requestId, tools, effort, emit });
         res.off('close', onClose);
         if (result.reason === 'cancelled') return { cancelled: true };
         if (!result.ok) {
@@ -971,11 +977,16 @@ async function executeToolCallsAndContinue(
             });
         }
 
+        const running = new AbortController();
+        running.done = new Promise((resolve) => { running.finished = resolve; });
+        runningTools.set(requestId, running);
+        const { signal } = running;
+
         try {
 
             let toolResult;
             if (toolCall.function.name.startsWith('mcp__')) {
-                toolResult = await executeMCPTool(toolCall.function.name, toolArgs);
+                toolResult = await executeMCPTool(toolCall.function.name, toolArgs, { signal });
             } else if (toolCall.function.name === 'shell_run' && toolArgs && toolArgs.background) {
                 // Background mode: hand off to backgroundJobsService instead of
                 // simpleTools' blocking doShellRun. Returns immediately with a
@@ -1001,11 +1012,15 @@ async function executeToolCallsAndContinue(
                     : undefined;
                 const settings = getCurrentSettings();
                 const defaultTimeoutSec = Number.isFinite(settings.shellTimeoutSec) ? settings.shellTimeoutSec : 360;
-                toolResult = await simpleTools.executeSimpleTool(toolCall.function.name, toolArgs, { shellInfo, cwd, onChunk, defaultTimeoutSec });
+                toolResult = await simpleTools.executeSimpleTool(toolCall.function.name, toolArgs, { shellInfo, cwd, onChunk, defaultTimeoutSec, signal });
             } else if (toolCall.function.name === 'job_list' || toolCall.function.name === 'job_output' || toolCall.function.name === 'job_kill') {
                 toolResult = await backgroundJobs.executeBackgroundJobTool(toolCall.function.name, toolArgs, { chatId });
             } else if (toolCall.function.name.startsWith('browser_')) {
-                toolResult = await browserTool.executeBrowserTool(toolCall.function.name, toolArgs, { chatId });
+                // A browser action cannot be interrupted; on Stop, stop waiting for it.
+                toolResult = await Promise.race([
+                    browserTool.executeBrowserTool(toolCall.function.name, toolArgs, { chatId }),
+                    new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error('Stopped by user.')), { once: true })),
+                ]);
             } else {
                 toolResult = await simpleTools.executeSimpleTool(toolCall.function.name, toolArgs, { shellInfo, cwd });
             }
@@ -1123,7 +1138,10 @@ async function executeToolCallsAndContinue(
             }
 
         }
+        running.finished();
     }
+
+    runningTools.delete(requestId);
 
     // (Round wire-debug was already attached to the assistant message above.)
 
@@ -1145,7 +1163,7 @@ async function executeToolCallsAndContinue(
         return;
     }
 
-    const continuation = await maybeCompactMidTurn(chatId, turnInfo, requestId, res);
+    const continuation = await maybeCompactMidTurn(chatId, turnInfo, requestId, res, tools, req.body?.effort);
     if (continuation?.cancelled) {
         steerBreakRequested.delete(requestId);
         if (!res.destroyed) res.end();
@@ -1178,6 +1196,29 @@ async function executeToolCallsAndContinue(
         shellInfo,
         cwd
     );
+}
+
+// Every tool offered to the model for a chat turn. Compaction sends the same list, so the
+// provider's prompt cache still matches.
+function buildChatTools(enabledTools) {
+    const tools = getAvailableToolsForChat(enabledTools);
+    const currentSettings = getCurrentSettings();
+    const shellInfo = shellService.getPreferredShell(currentSettings.shell);
+    const asTool = (def) => ({
+        type: 'function',
+        function: { name: def.name, description: def.description, parameters: def.input_schema }
+    });
+
+    const simpleConfig = simpleTools.loadConfig();
+    const shellTimeoutSec = Number.isFinite(currentSettings.shellTimeoutSec) ? currentSettings.shellTimeoutSec : 360;
+    for (const def of simpleTools.getToolDefinitions(shellInfo, simpleConfig, shellTimeoutSec)) {
+        if (simpleTools.isToolEnabled(def.name, simpleConfig)) tools.push(asTool(def));
+    }
+    // Background job tools, only when background jobs are enabled.
+    for (const def of backgroundJobs.getToolDefinitions(backgroundJobs.loadConfig())) tools.push(asTool(def));
+    // Browser tools, only when enabled.
+    for (const def of browserTool.getToolDefinitions(browserTool.loadConfig())) tools.push(asTool(def));
+    return tools;
 }
 
 // Process chat request (entry point from routes)
@@ -1222,8 +1263,6 @@ async function processRequest(req, res) {
             throw new Error("No chat history available for this chat");
         }
 
-        const tools = getAvailableToolsForChat(enabled_tools);
-
         // Resolve shell from settings (always a concrete binary name after
         // init-time detection) for shell-aware tool descriptions + execution.
         const currentSettings = getCurrentSettings();
@@ -1250,51 +1289,7 @@ async function processRequest(req, res) {
                 });
         }
 
-        // Merge SimpleTools definitions
-        const simpleConfig = simpleTools.loadConfig();
-        const shellTimeoutSec = Number.isFinite(currentSettings.shellTimeoutSec) ? currentSettings.shellTimeoutSec : 360;
-        const simpleDefs = simpleTools.getToolDefinitions(shellInfo, simpleConfig, shellTimeoutSec);
-        for (const def of simpleDefs) {
-            if (simpleTools.isToolEnabled(def.name, simpleConfig)) {
-                tools.push({
-                    type: 'function',
-                    function: {
-                        name: def.name,
-                        description: def.description,
-                        parameters: def.input_schema
-                    }
-                });
-            }
-        }
-
-        // Background job tools (job_list/job_output/job_kill) — only offered
-        // when background jobs are enabled in settings.
-        const bgJobsConfig = backgroundJobs.loadConfig();
-        for (const def of backgroundJobs.getToolDefinitions(bgJobsConfig)) {
-            tools.push({
-                type: 'function',
-                function: {
-                    name: def.name,
-                    description: def.description,
-                    parameters: def.input_schema
-                }
-            });
-        }
-
-        // Browser tool (browser_open/browser_navigate/browser_read_page/browser_close)
-        // — only offered when enabled in settings. Schema itself omits disallowed
-        // options (hard_refresh, file://) rather than exposing and rejecting them.
-        const browserConfig = browserTool.loadConfig();
-        for (const def of browserTool.getToolDefinitions(browserConfig)) {
-            tools.push({
-                type: 'function',
-                function: {
-                    name: def.name,
-                    description: def.description,
-                    parameters: def.input_schema
-                }
-            });
-        }
+        const tools = buildChatTools(enabled_tools);
 
         // Internal bypass (tests/tooling): send the turn with no tools at all. Applied after
         // every tool source is merged; user settings are never changed.
@@ -1377,5 +1372,6 @@ module.exports = {
     cancelInFlightRequest,
     executeToolCallsAndContinue,
     processRequest,
+    buildChatTools,
     flagSteerBreak
 };

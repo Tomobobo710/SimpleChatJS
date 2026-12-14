@@ -67,7 +67,9 @@ class StreamManager {
         const ss = this.activeStreamState.get(chatId);
         if (!ss) return false;
         if (ss.requestId && typeof cancelRequest === "function") {
-            await cancelRequest(ss.requestId);
+            // Kept so the stream, which may end first, can wait for the server to save.
+            ss.stopping = cancelRequest(ss.requestId);
+            await ss.stopping;
         }
         if (ss.abortController) {
             ss.abortController.abort();

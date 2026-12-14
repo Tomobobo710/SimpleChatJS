@@ -9,8 +9,9 @@
 const { db } = require("../config/database");
 const { getCurrentSettings, numberSetting } = require("./settingsService");
 const { getChatHistoryForAPI } = require("./messageRepository");
+const { refreshLlamaServerDetection } = require("../adapters/providerRegistry");
 
-const windowCache = new Map(); // base URL root -> n_ctx (number)
+const windowCache = new Map(); // hosted model -> input token limit
 
 function serverRoot(apiUrl) {
     return String(apiUrl || "").replace(/\/+$/, "").replace(/\/v1$/, "");
@@ -57,23 +58,21 @@ async function anthropicWindow(settings) {
 }
 
 // Window for the active endpoint: llama-server /props n_ctx, or Google inputTokenLimit,
-// or Anthropic max_input_tokens. Cached per base URL; null if unavailable.
+// or Anthropic max_input_tokens. llama-server is asked every time, since restarting it can
+// change n_ctx. Null if unavailable.
 async function detectWindow(apiUrl, settings = {}) {
     if (/generativelanguage\.googleapis\.com/i.test(String(apiUrl || ""))) return googleWindow(settings);
     if (/api\.anthropic\.com/i.test(String(apiUrl || ""))) return anthropicWindow(settings);
     const root = serverRoot(apiUrl);
-    if (!root || !/^https?:\/\//i.test(root)) return null;
-    if (windowCache.has(root)) return windowCache.get(root);
+    if (!(await refreshLlamaServerDetection(apiUrl))) return null;
     try {
         const res = await fetch(`${root}/props`, { signal: AbortSignal.timeout(1500) });
         if (!res.ok) return null;
         const body = await res.json();
         const n = Number(body?.default_generation_settings?.n_ctx);
-        if (!Number.isFinite(n) || n <= 0) return null;
-        windowCache.set(root, n);
-        return n;
+        return Number.isFinite(n) && n > 0 ? n : null;
     } catch (_) {
-        return null; // unreachable: don't cache, retry next time
+        return null;
     }
 }
 
@@ -89,8 +88,8 @@ function stepTokens(usage, timings) {
     return prompt > 0 ? { prompt, completion } : null;
 }
 
-// Rough size of messages the provider has not counted: text and tool calls at ~4 chars per
-// token. Image parts are not counted.
+// Rough size of messages the provider has not counted yet (such as the newest tool results):
+// text and tool calls, at the Characters per token setting. Images are not counted.
 function estimateTokens(messages) {
     let chars = 0;
     for (const m of messages) {
@@ -162,4 +161,4 @@ async function llamaReasoningEffortLevels(apiUrl) {
     }
 }
 
-module.exports = { getContextUsage, detectWindow, llamaReasoningEffortLevels, stepTokens };
+module.exports = { getContextUsage, estimateTokens, detectWindow, llamaReasoningEffortLevels, stepTokens };

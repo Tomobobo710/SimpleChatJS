@@ -1,3 +1,4 @@
+const { killTree, OWN_GROUP } = require('../utils/processTree');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -705,11 +706,11 @@ const SHELL_MAX_CAPTURE = 10 * 1024 * 1024;
 // onChunk(streamName, text) is invoked for each stdout/stderr chunk as it arrives,
 // which is what feeds the live console in the UI (the resolved result, separately,
 // is the capped text the model sees — one source, two sinks).
-function runShellAsync(shell, argv, options, onChunk, timeoutMs) {
+function runShellAsync(shell, argv, options, onChunk, timeoutMs, signal) {
     return new Promise((resolve) => {
         let child;
         try {
-            child = spawn(shell, argv, options);
+            child = spawn(shell, argv, { ...options, ...OWN_GROUP });
         } catch (error) {
             resolve({ stdout: '', stdout_total: 0, stderr: '', stderr_total: 0, status: null, error });
             return;
@@ -755,12 +756,22 @@ function runShellAsync(shell, argv, options, onChunk, timeoutMs) {
         if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
             timer = setTimeout(() => {
                 timedOut = true;
-                try { child.kill(); } catch (_) {}
+                killTree(child);
             }, timeoutMs);
         }
 
+        // Stop: kill the whole tree and stop waiting on its output pipes.
+        const onStop = () => {
+            killTree(child);
+            child.stdout?.destroy();
+            child.stderr?.destroy();
+        };
+        if (signal?.aborted) onStop();
+        else signal?.addEventListener('abort', onStop, { once: true });
+
         child.on('close', (code) => {
             if (timer) clearTimeout(timer);
+            signal?.removeEventListener('abort', onStop);
             resolve({ stdout, stdout_total: stdoutTotal, stderr, stderr_total: stderrTotal, status: code, error: spawnError, timedOut });
         });
     });
@@ -790,7 +801,7 @@ async function doShellRun(args, opts = {}, shellCap = (DEFAULT_OUTPUT_LIMIT_KB -
         const result = await runShellAsync(shellArgs.shell, shellArgs.args, {
             windowsHide: true,
             cwd
-        }, opts.onChunk, timeoutSec * 1000);
+        }, opts.onChunk, timeoutSec * 1000, opts.signal);
 
         const exitCode = result.status ?? 0;
         const failed = (result.status !== 0 || result.error) && !result.timedOut;
@@ -812,6 +823,10 @@ async function doShellRun(args, opts = {}, shellCap = (DEFAULT_OUTPUT_LIMIT_KB -
                 : null
         };
         if (result.timedOut) base.timed_out = true;
+        if (opts.signal?.aborted) {
+            base.success = false;
+            base.error = 'Stopped by user. The command was killed.';
+        }
         if (preparedOutput.truncated) {
             base.truncated = true;
             base.total_output_size = result.stdout_total ?? rawStdout.length;
