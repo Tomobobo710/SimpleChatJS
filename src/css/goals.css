@@ -45,3 +45,7 @@
 @media (max-width: 600px) {
     .goal-laps { width: 130px; }
 }
+
+.goal-pending { max-height: 25%; overflow-y: auto; }
+.goal-pending-item { margin: 4px 8px 0; padding: 6px 10px; border-left: 3px solid var(--accent-yellow); background: var(--bg-deep); white-space: pre-wrap; }
+.goal-pending-label { display: block; font-size: 12px; color: var(--text-muted); }

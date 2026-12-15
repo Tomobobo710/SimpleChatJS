@@ -29,7 +29,7 @@ router.patch('/goals/:id', handle((req) => goals.editGoal(req.params.id, req.bod
 router.delete('/goals/:id', handle(async (req) => { await goals.deleteGoal(req.params.id); return { success: true }; }));
 router.post('/goals/:id/stop', handle((req) => goals.stop(req.params.id, req.body?.mode)));
 router.post('/goals/:id/resume', handle((req) => goals.resume(req.params.id)));
-router.post('/goals/:id/messages', handle((req) => goals.queueMessage(req.params.id, req.body?.text)));
+router.post('/goals/:id/messages', handle((req) => goals.queueMessage(req.params.id, req.body?.text, req.body?.now === true)));
 
 // The current lap's response stream from its start, in the same format as POST /api/chat.
 router.get('/goals/:id/stream', (req, res) => {

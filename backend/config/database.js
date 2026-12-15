@@ -136,6 +136,10 @@ db.exec(`CREATE TABLE IF NOT EXISTS projects (
                 PRIMARY KEY (goal_id, number)
             )`);
 
+            // Added after goal mode first shipped.
+            const lapColumns = db.prepare("PRAGMA table_info(goal_laps)").all().map((c) => c.name);
+            if (!lapColumns.includes('nudge_turns')) db.exec("ALTER TABLE goal_laps ADD COLUMN nudge_turns TEXT NOT NULL DEFAULT '[]'");
+
             log("[DB] Database initialized successfully");
             resolve();
         } catch (err) {

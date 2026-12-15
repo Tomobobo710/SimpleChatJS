@@ -21,6 +21,7 @@ const checkpointService = require("./checkpointService");
 const responseAdapterFactory = require("../adapters/ResponseAdapterFactory");
 const { refreshLlamaServerDetection } = require("../adapters/providerRegistry");
 const UnifiedResponse = require("../adapters/UnifiedResponse");
+const { callKey, findToolLoop, findTextLoop } = require("../utils/loopDetection");
 
 // Hang error wire-debug on the error message just saved for this turn (its latest
 // row) — the per-message debug model. Callers save the assistant error message
@@ -96,6 +97,27 @@ function validateToolCalls(toolCalls) {
         }
     });
     return valid.length > 0 ? valid : null;
+}
+
+// Loops found by the optional detection (goals only), by requestId. The goal loop reads and
+// clears its entry once the reply has ended.
+const loopsFound = new Map();
+const toolHistory = new Map(); // requestId -> recent tool calls with their results
+
+function takeLoop(requestId) {
+    const found = loopsFound.get(requestId) || null;
+    loopsFound.delete(requestId);
+    toolHistory.delete(requestId);
+    return found;
+}
+
+function noteToolCall(req, requestId, name, args, result) {
+    const settings = req.body?.loop_detect;
+    if (!settings?.tool_repeats || !requestId) return;
+    const history = toolHistory.get(requestId) || [];
+    history.push(callKey(name, args, result));
+    if (history.length > 100) history.splice(0, history.length - 100);
+    toolHistory.set(requestId, history);
 }
 
 // Cancel an in-flight chat request by requestId.
@@ -611,7 +633,9 @@ async function executeStreamingLoop(
         }
 
         // Stream response processing
+        let loopCheckedAt = 0;
         apiRes.on("data", (chunk) => {
+            if (loopsFound.has(requestId)) return; // already being cut off
             try {
                 const result = adapter.processChunk(chunk, unifiedResponse, context);
 
@@ -685,6 +709,20 @@ async function executeStreamingLoop(
                 // Accumulate raw response body for debug
                 rawResponseBody += chunk.toString();
                 inFlightState.rawResponseBody = rawResponseBody;
+
+                // Text going round in circles, in the reply or in its thinking.
+                const repeats = req.body?.loop_detect?.text_repeats;
+                const grown = unifiedResponse.content.length + unifiedResponse.reasoning.length;
+                if (repeats && requestId && grown - loopCheckedAt >= 200) {
+                    loopCheckedAt = grown;
+                    const found = findTextLoop(unifiedResponse.content, repeats) || findTextLoop(unifiedResponse.reasoning, repeats);
+                    if (found) {
+                        log(`[LOOP] Text loop in request ${requestId}: ${found.what}`);
+                        loopsFound.set(requestId, found);
+                        // Ended like a Stop, so what was written so far is kept.
+                        cancelInFlightRequest(requestId).then(() => { if (!res.writableEnded) res.end(); });
+                    }
+                }
             } catch (error) {
                 console.error(`[${adapter.providerName.toUpperCase()}-ADAPTER] Error processing chunk:`, error);
             }
@@ -1055,6 +1093,7 @@ async function executeToolCallsAndContinue(
                 tool_name: toolCall.function.name,
                 content: JSON.stringify(toolResultForModel)
             };
+            noteToolCall(req, requestId, toolCall.function.name, toolArgs, toolMessage.content);
             messages.push(toolMessage);
 
             // Save tool message to database
@@ -1135,6 +1174,7 @@ async function executeToolCallsAndContinue(
                 tool_name: toolCall.function.name,
                 content: JSON.stringify({ error: error.message })
             };
+            noteToolCall(req, requestId, toolCall.function.name, toolArgs, errorMessage.content);
             messages.push(errorMessage);
 
             // Save tool error message to database
@@ -1156,6 +1196,15 @@ async function executeToolCallsAndContinue(
     }
 
     runningTools.delete(requestId);
+
+    // The same calls with the same results, over and over: end the reply here, as steering does.
+    const toolLoop = req.body?.loop_detect?.tool_repeats
+        && findToolLoop(toolHistory.get(requestId) || [], req.body.loop_detect.tool_repeats);
+    if (toolLoop && !loopsFound.has(requestId)) {
+        log(`[LOOP] Tool loop in request ${requestId}: ${toolLoop.what}`);
+        loopsFound.set(requestId, toolLoop);
+        flagSteerBreak(requestId);
+    }
 
     // (Round wire-debug was already attached to the assistant message above.)
 
@@ -1387,5 +1436,6 @@ module.exports = {
     executeToolCallsAndContinue,
     processRequest,
     buildChatTools,
-    flagSteerBreak
+    flagSteerBreak,
+    takeLoop
 };

@@ -192,7 +192,7 @@ const BROWSER_CLOSE_TPL = 'Close a browser tab. Required: job_id.';
 const BROWSER_CLICK_TPL = 'Click at a coordinate in a browser tab. IMPORTANT: x/y are coordinates on the REAL PAGE (the width/height browser_screenshot reports), NOT pixel positions counted in the screenshot image file. The screenshot image may be compressed/shrunk for file size, but it always shows the FULL page — so estimate the click position as a fraction of the image (e.g. "about 1/3 across, 1/2 down") and apply that same fraction to the real width/height to get x/y, rather than counting literal pixels in the (possibly downscaled) image. Take a screenshot first if you don\'t already know where to click. Required: job_id, x, y.';
 const BROWSER_TYPE_TPL = 'Type text into whatever element is currently focused in a browser tab (click an input field first with browser_click, then type into it). Required: job_id, text.';
 const BROWSER_SCREENSHOT_TPL = 'Take a screenshot of a browser tab\'s current page. The screenshot is delivered to you as an image message you can see (returns width/height, which are the REAL page dimensions to use for browser_click coordinates — NOT the pixel size of the image file, which may be compressed/shrunk — plus the tab\'s current url/title). Required: job_id.';
-const BROWSER_READ_CONSOLE_TPL = 'Get buffered console messages (console.log/warn/error, and page errors) from a browser tab, oldest first. Required: job_id.';
+const BROWSER_READ_CONSOLE_TPL = 'Get buffered console messages (console.log/warn/error, and page errors) from a browser tab, oldest first. Repeats from the same line of code are condensed into one line with a count; messages differing only in numbers show the first and last. Pass raw: true for every message. Required: job_id.';
 const BROWSER_READ_NETWORK_TPL = 'List network requests made by a browser tab, oldest first — URL, method, status, mimeType, headers, and whether a response body is available to fetch. Use browser_get_response_body with a request\'s requestId to get its actual response content (not included here — call it separately to avoid flooding this list with large payloads). Required: job_id.';
 const BROWSER_GET_RESPONSE_BODY_TPL = 'Fetch the response body for one network request previously seen via browser_read_network. Returns { body, base64Encoded } — base64Encoded is true for binary responses (images, etc), false for text (JSON, HTML, etc — body is the raw text). Works reliably for XHR/fetch/API/asset requests. The TOP-LEVEL PAGE NAVIGATION request (the initial page load itself) usually has no body available here — use browser_read_page to get that page\'s rendered content instead. Required: job_id, request_id.';
 const BROWSER_CACHE_TPL = 'Enable or disable HTTP caching for a browser tab\'s session. Disabling forces every request to hit the network instead of a cached copy. Required: job_id, enabled.';
@@ -309,7 +309,8 @@ function getToolDefinitions(config) {
             input_schema: {
                 type: 'object',
                 properties: {
-                    job_id: { type: 'string', description: 'The job id returned by browser_open' }
+                    job_id: { type: 'string', description: 'The job id returned by browser_open' },
+                    raw: { type: 'boolean', description: 'Return every message separately instead of condensing repeats' }
                 },
                 required: ['job_id'],
                 additionalProperties: false
@@ -670,7 +671,9 @@ async function openBrowserTab({ url, chatId, config, requestedWidth, requestedHe
         }
     });
 
+    win.webContents.on('did-finish-load', () => wakeSurface(jobId, win));
     win.webContents.on('did-navigate', (event, navUrl) => {
+        wakeSurface(jobId, win);
         registry.updateJob(jobId, { label: navUrl, meta: { ...registry.getJob(jobId).meta, url: navUrl } });
         registry.addJobEvent(jobId, { type: 'nav', url: navUrl });
     });
@@ -703,26 +706,48 @@ async function openBrowserTab({ url, chatId, config, requestedWidth, requestedHe
         // browser tab surviving a failed page load works in practice.
     }
 
-    // A window created with show:false that was NEVER shown has its GPU
-    // compositor suspended - backgroundThrottling:false only prevents
-    // throttling of windows that were shown THEN hidden, not never-shown
-    // ones, so rAF fires at ~1fps until the window is shown once. Reveal
-    // (show) then hide is confirmed to fix it, but must not be synchronous -
-    // the compositor needs at least one vsync tick between show and hide to
-    // actually spin up. Show at opacity 0 (invisible, no flash), wait 100ms
-    // for the compositor to start, then hide and restore opacity. From the
-    // user's perspective nothing happened, but the compositor is now running
-    // and backgroundThrottling:false keeps rAF at full rate while hidden.
-    win.setOpacity(0);
-    win.show();
-    setTimeout(() => {
-        if (win.isDestroyed()) return;
-        win.hide();
-        win.setOpacity(1);
-    }, 100);
+    await wakeSurface(jobId, win);
 
     log(`[BROWSERTOOL] Opened browser tab ${jobId}: ${url}`);
     return jobId;
+}
+
+// A hidden window has no drawing surface until it is shown, and loses it again whenever a
+// page load replaces the renderer: screenshots fail and requestAnimationFrame stops. Showing
+// it for a moment at zero opacity, without taking focus, gets the surface back; with
+// backgroundThrottling off it then keeps running at full rate while hidden.
+const waking = new Map(); // jobId -> promise of the wake in progress
+
+function wakeSurface(jobId, win) {
+    if (waking.has(jobId)) return waking.get(jobId);
+    if (win.isDestroyed() || win.isVisible()) return Promise.resolve();
+    const done = new Promise((resolve) => {
+        win.setOpacity(0);
+        win.showInactive();
+        setTimeout(() => {
+            waking.delete(jobId);
+            if (!win.isDestroyed()) {
+                // Revealed by the user in the meantime: leave it up.
+                if (!registry.getJob(jobId)?.meta?.visible) win.hide();
+                win.setOpacity(1);
+            }
+            resolve();
+        }, 100);
+    });
+    waking.set(jobId, done);
+    return done;
+}
+
+// capturePage, waking the tab first if its surface is missing.
+async function capture(jobId, win, rect) {
+    await waking.get(jobId);
+    try {
+        return await win.webContents.capturePage(rect);
+    } catch (error) {
+        if (!/display surface/i.test(error.message)) throw error;
+        await wakeSurface(jobId, win);
+        return win.webContents.capturePage(rect);
+    }
 }
 
 function getLiveWindow(jobId) {
@@ -761,10 +786,22 @@ async function navigateBrowserTab({ jobId, url, hardRefresh, config }) {
     const job = registry.getJob(jobId);
     const isReload = job && job.meta && job.meta.url === url;
     if (isReload && hardRefresh) {
+        // Returns at once, so wait for the new page to arrive as loadURL would.
+        const loaded = new Promise((resolve) => {
+            const done = () => {
+                win.webContents.off('did-finish-load', done);
+                win.webContents.off('did-fail-load', done);
+                resolve();
+            };
+            win.webContents.on('did-finish-load', done);
+            win.webContents.on('did-fail-load', done);
+        });
         win.webContents.reloadIgnoringCache();
+        await loaded;
     } else {
         await win.loadURL(url);
     }
+    await wakeSurface(jobId, win);
     // A navigation invalidates any prior DOM snapshot — the old element keys
     // no longer refer to anything meaningful, so the next browser_diff_dom
     // call should treat the new page's elements as a fresh baseline ("added"),
@@ -1473,7 +1510,7 @@ function compressNativeImage(image, config) {
 async function captureScreenshot(jobId) {
     const win = getLiveWindow(jobId);
     const config = loadConfig();
-    const image = await win.webContents.capturePage();
+    const image = await capture(jobId, win);
     const result = compressNativeImage(image, config);
     // width/height reported here are the REAL PAGE size (CSS pixels), NOT the
     // (possibly much smaller, compression-dependent) size of the JPEG bytes
@@ -1500,7 +1537,7 @@ async function captureScreenshot(jobId) {
 async function captureZoomedScreenshot(jobId, x, y, width, height) {
     const win = getLiveWindow(jobId);
     const config = loadConfig();
-    const image = await win.webContents.capturePage({
+    const image = await capture(jobId, win, {
         x: Math.round(x),
         y: Math.round(y),
         width: Math.round(width),
@@ -1517,6 +1554,45 @@ function readConsoleLogs(jobId) {
         throw new Error(`Browser tab not found or already closed: ${jobId}`);
     }
     return consoleLogs.get(jobId) || [];
+}
+
+// One line per distinct message, so a log that fires every frame does not fill the model's
+// context. Messages from the same line of code that differ only in their numbers count as one,
+// shown by the first and last. Order follows where each first appeared.
+function condenseConsoleLogs(logs) {
+    const groups = new Map();
+    for (const log of logs) {
+        const key = JSON.stringify([log.level, log.sourceId, log.line, String(log.message).replace(/\d+(\.\d+)?/g, '#')]);
+        const group = groups.get(key);
+        if (!group) {
+            groups.set(key, { first: log, last: log, count: 1, texts: new Set([log.message]) });
+        } else {
+            group.last = log;
+            group.count++;
+            group.texts.add(log.message);
+        }
+    }
+
+    // The file name is enough, unless two different files share it.
+    const fileName = (source) => String(source || '').split('/').pop();
+    const sources = new Map(); // file name -> full paths seen
+    for (const log of logs) {
+        const name = fileName(log.sourceId);
+        sources.set(name, (sources.get(name) || new Set()).add(log.sourceId));
+    }
+    const where = (log) => (log.sourceId
+        ? `${sources.get(fileName(log.sourceId)).size > 1 ? log.sourceId : fileName(log.sourceId)}:${log.line} `
+        : '');
+    const time = (log) => String(log.timestamp).slice(11, 23);
+
+    const lines = [...groups.values()].map(({ first, last, count, texts }) => {
+        const head = `[${first.level}] ${count > 1 ? `x${count} ` : ''}${where(first)}`;
+        const when = count > 1 ? `${time(first)} to ${time(last)}` : time(first);
+        if (texts.size === 1) return `${head}${JSON.stringify(first.message)} (${when})`;
+        const more = texts.size > 2 ? `, ${texts.size} different texts` : '';
+        return `${head}first ${JSON.stringify(first.message)}, last ${JSON.stringify(last.message)} (${when}${more})`;
+    });
+    return { summary: `${logs.length} message(s) in ${lines.length} line(s)`, logs: lines };
 }
 
 // Reads the alert/confirm/prompt call log stashed by
@@ -1590,6 +1666,7 @@ function setTabVisibleMeta(jobId, visible) {
 
 function revealTab(jobId) {
     const win = getLiveWindow(jobId);
+    win.setOpacity(1); // it may be mid-wake
     win.show();
     win.focus();
     setTabVisibleMeta(jobId, true);
@@ -1695,7 +1772,8 @@ async function executeBrowserTool(toolName, args, opts = {}) {
         case 'browser_read_console': {
             if (!args?.job_id) throw new Error('Missing required field: job_id');
             const logs = readConsoleLogs(args.job_id);
-            return { success: true, job_id: args.job_id, logs };
+            if (args.raw) return { success: true, job_id: args.job_id, logs };
+            return { success: true, job_id: args.job_id, ...condenseConsoleLogs(logs) };
         }
         case 'browser_read_network': {
             if (!args?.job_id) throw new Error('Missing required field: job_id');

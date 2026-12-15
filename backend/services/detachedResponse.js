@@ -68,7 +68,8 @@ function startDetachedResponse(body) {
         sink.once('finish', () => resolve(readOutcome(body.chat_id, sink)));
     });
 
-    processRequest({ body: { ...body, request_id: requestId } }, sink).catch((error) => {
+    const sent = { ...body, request_id: requestId };
+    processRequest({ body: sent }, sink).catch((error) => {
         log(`[DETACHED] Response ${requestId} failed: ${error.message}`);
         sink.status(500).end(error.message);
     });
@@ -76,6 +77,8 @@ function startDetachedResponse(body) {
     return {
         requestId,
         done,
+        // Read again by every round of the reply, so changes made here reach its next request.
+        settings: sent,
         // Replays what has been written, then follows. Returns an unsubscribe function.
         // `currentRound` skips the rounds that have already been saved.
         subscribe(onChunk, onEnd, { currentRound = false } = {}) {

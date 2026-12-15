@@ -37,7 +37,9 @@
         return node;
     };
 
-    const FIELDS = [['goal', 'Goal', 3], ['guidelines', 'Guidelines', 6], ['eachLap', 'Each lap', 4]];
+    const FIELDS = [['goal', 'Goal', 3], ['guidelines', 'Guidelines', 6], ['eachLap', 'Each lap', 4],
+        ['nudge', 'Loop nudge: sent when he repeats himself ({what} and {count} are filled in)', 3]];
+    const PROMPT_FIELDS = 3; // the first three make up the lap message
     const LIMITS = [
         ['maxLaps', 'Maximum laps'],
         ['noChangeLaps', 'Laps with no file changes'],
@@ -45,6 +47,9 @@
         ['retries', 'Retries when unreachable'],
         ['retryDelaySec', 'Seconds between retries'],
         ['silenceMinutes', 'Give up after silence (minutes)'],
+        ['loopToolRepeats', 'Same tool calls and results, times in a row'],
+        ['loopTextRepeats', 'Same text, times in a row'],
+        ['maxLoopedLaps', 'Laps in a row ending in a loop'],
     ];
 
     let projectId = null;
@@ -150,7 +155,7 @@
         const inputs = {};
         const preview = el('div', 'goal-preview');
         const updatePreview = () => {
-            preview.textContent = FIELDS.map(([key]) => inputs[key].value.trim()).filter(Boolean).join('\n\n');
+            preview.textContent = FIELDS.slice(0, PROMPT_FIELDS).map(([key]) => inputs[key].value.trim()).filter(Boolean).join('\n\n');
         };
         for (const [key, label, rows] of FIELDS) {
             inputs[key] = el('textarea');
@@ -171,6 +176,15 @@
         chat.append(new Option('Continue one chat', 'false'), new Option('Fresh chat each lap', 'true'));
         chat.value = String(config.freshChat);
         form.append(el('label', null, 'Chat per lap'), chat);
+
+        // The same choices as the chat's effort menu, which follows the model in use.
+        const effort = el('select');
+        const chatEffort = document.getElementById('promptEffortSelect');
+        for (const option of chatEffort ? [...chatEffort.options] : [new Option('Default', 'default')]) {
+            effort.append(new Option(option.textContent.replace(/^Effort:\s*/, ''), option.value));
+        }
+        effort.value = [...effort.options].some((o) => o.value === config.effort) ? config.effort : 'default';
+        form.append(el('label', null, 'Reasoning effort (Default = the model\'s own setting)'), effort);
 
         const limits = el('div', 'goal-limits');
         for (const [key, label] of LIMITS) {
@@ -193,17 +207,22 @@
             ...Object.fromEntries(FIELDS.map(([key]) => [key, inputs[key].value])),
             ...Object.fromEntries(LIMITS.map(([key]) => [key, inputs[key].value])),
             freshChat: chat.value === 'true',
-            effort: document.getElementById('promptEffortSelect')?.value || 'default',
+            effort: effort.value,
         });
         const actions = el('div', 'goal-actions');
         if (existing) {
+            const applied = el('span', 'goal-note');
             actions.append(
-                button('Save (applies next lap)', async () => {
+                button('Apply', async () => {
                     await api('PATCH', `/goals/${existing.id}`, values());
-                    await showGoal(existing.id);
+                    applied.textContent = 'Applied.';
                 }),
-                button('Cancel', () => showGoal(existing.id)),
+                button('Back to goal', () => showGoal(existing.id)),
+                applied,
             );
+            form.append(el('div', 'goal-note',
+                'Reasoning effort, silence timeout, loop settings and limits apply from the next request. '
+                + 'The Goal, Guidelines and Each lap boxes make up the lap message, which is sent when a lap starts, so edits reach the next lap.'));
         } else {
             actions.append(button('Start goal', async () => {
                 const created = await api('POST', `/projects/${projectId}/goals`, values());
@@ -300,18 +319,33 @@
 
         const input = el('textarea');
         input.rows = 2;
-        input.placeholder = 'Add a message for the next lap...';
+        input.placeholder = 'Message the agent. Enter sends, Shift+Enter adds a line.';
+        const pending = el('div', 'goal-pending');
         const row = el('div', 'goal-message-row');
-        row.append(input, button('Send', async () => {
-            if (!input.value.trim()) return;
-            await api('POST', `/goals/${id}/messages`, { text: input.value });
+        const send = async (now) => {
+            const text = input.value;
+            if (!text.trim()) return;
             input.value = '';
+            try {
+                await api('POST', `/goals/${id}/messages`, { text, now });
+            } catch (error) {
+                input.value = text;
+                throw error;
+            }
             await poll();
-        }));
+        };
+        input.addEventListener('keydown', (e) => {
+            if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+            e.preventDefault();
+            send(true).catch(fail);
+        });
+        const sendNow = button('Send', () => send(true));
+        sendNow.title = 'Delivered at the next tool boundary of this lap';
+        row.append(input, sendNow, button('Send next lap', () => send(false)));
 
-        view = { status, controls, laps, pane, controlsKey: null, meterKey: null, rows: new Map() };
+        view = { status, controls, laps, pane, pending, controlsKey: null, meterKey: null, pendingKey: null, rows: new Map() };
         const main = document.getElementById('goalMain');
-        main.replaceChildren(header, body, row);
+        main.replaceChildren(header, body, pending, row);
         currentChatId = data.chat_id;
         borrow('processesPanelToggleBtn', header);
         borrow('webTabsPanelToggleBtn', header);
@@ -321,7 +355,7 @@
         borrow('processesPanel', main);
         borrow('webTabsPanel', main);
         const meterSlot = el('div');
-        main.insertBefore(meterSlot, row);
+        main.insertBefore(meterSlot, pending);
         borrow('contextMeter', meterSlot);
         document.getElementById('contextMeter').hidden = true;
         await refreshList();
@@ -361,14 +395,37 @@
             goal.reason,
         ].filter(Boolean).join(' · ');
 
+        // Messages waiting to be delivered, like a queued steer in chat.
+        const pendingKey = JSON.stringify(goal.queued);
+        if (view.pendingKey !== pendingKey) {
+            view.pendingKey = pendingKey;
+            view.pending.replaceChildren(...goal.queued.map((entry) => {
+                const now = typeof entry !== 'string';
+                const item = el('div', 'goal-pending-item');
+                item.append(
+                    el('span', 'goal-pending-label', now
+                        ? (running ? 'Queued for this lap, delivered at its next tool boundary' : 'Queued')
+                        : 'Queued ahead of the next lap\'s prompt'),
+                    el('div', null, now ? entry.text : entry));
+                return item;
+            }));
+        }
+
         // Rebuilt only when they change, so a click is never lost to a refresh.
         const controlsKey = `${goal.status}|${goal.stopping}`;
         if (view.controlsKey !== controlsKey) {
             view.controlsKey = controlsKey;
             const id = goal.id;
             const act = (path, body) => async () => { await api('POST', `/goals/${id}/${path}`, body); await poll(); };
+            const finishing = goal.stopping === 'after_lap';
             const buttons = running
-                ? [button('Finish this lap', act('stop', { mode: 'after_lap' })), button('Stop', act('stop', { mode: 'now' }))]
+                ? [
+                    finishing
+                        ? button("Don't stop", act('stop', { mode: 'cancel_after_lap' }))
+                        : button('Finish this lap', act('stop', { mode: 'after_lap' })),
+                    ...(finishing ? [el('span', 'goal-note', 'Stopping after this lap...')] : []),
+                    button('Stop', act('stop', { mode: 'now' })),
+                ]
                 : [button('Resume', act('resume')), button('Delete', () => showCustomConfirm(
                     'Delete this goal, its history and its checkpoints? Project files are not touched, but you can no longer undo its laps.',
                     () => api('DELETE', `/goals/${id}`).then(open).catch(fail),
@@ -376,7 +433,7 @@
             view.controls.replaceChildren(...buttons, button('Settings', () => showForm(goal)));
         }
 
-        const marks = { running: '●', done: '✓', error: '✗', stopped: '■', interrupted: '!' };
+        const marks = { running: '●', done: '✓', error: '✗', stopped: '■', interrupted: '!', looped: '↺' };
         // Newest first. Only rows that changed are rebuilt, so long goals stay quick.
         const rows = [...goal.laps].reverse().map((lap) => {
             const key = `${lap.number}|${lap.status}|${lap.title}|${lap.files_changed}|${lap.compactions}|${lap.number === selectedLap}|${lap.ended_at || Math.floor(Date.now() / 1000)}`;
@@ -422,7 +479,7 @@
     async function renderLap() {
         const lap = goal.laps.find((l) => l.number === selectedLap);
         const live = lap?.status === 'running' && goal.status === 'running';
-        const key = lap ? `${goal.id}|${lap.number}|${live ? 'live' : `${lap.status}|${lap.compactions}|${goal.status === 'running'}`}` : `${goal.id}|none`;
+        const key = lap ? `${goal.id}|${lap.number}|${live ? `live|${goal.requestId}` : `${lap.status}|${lap.compactions}|${goal.status === 'running'}`}` : `${goal.id}|none`;
         if (key === shown) return;
         shown = key;
         watcher?.close();
@@ -436,7 +493,7 @@
         const goalId = goal.id;
         const messages = await api('GET', `/goals/${goalId}/laps/${lap.number}`);
         if (mine !== generation || shown !== key) return;
-        drawSaved(pane, messages, live);
+        drawSaved(pane, messages, live, lap.request_turn_id, JSON.parse(lap.nudge_turns || '[]'));
         const undo = lapTools(lap);
         if (undo) pane.prepend(undo);
         if (live) watcher = watchLive(goalId, pane);
@@ -458,7 +515,7 @@
 
     // Draws saved messages with the chat's own renderer. The prompt is left out (it is in
     // the header); anything the user typed is shown.
-    function drawSaved(pane, messages, live) {
+    function drawSaved(pane, messages, live, promptTurnId, nudges = []) {
         const renderer = new ChatRenderer(pane);
         renderer.handleTurnMeta = () => {}; // would retitle the open chat
         pane.replaceChildren();
@@ -476,8 +533,10 @@
             if (turn.identity === 'compaction_request' || turn.identity === 'compaction_response') {
                 renderer.renderCompactionTurn(turn, false, null);
             } else if (turn.identity === 'request') {
-                const typed = saved.filter((m) => m.turn_id === turn.turnId && m.role === 'user').slice(0, -1);
-                for (const m of typed) pane.append(el('div', 'goal-note', `You: ${m.content}`));
+                let typed = saved.filter((m) => m.turn_id === turn.turnId && m.role === 'user');
+                if (turn.turnId === promptTurnId) typed = typed.slice(0, -1); // the prompt
+                const who = nudges.includes(turn.turnId) ? 'Loop nudge' : 'You';
+                for (const m of typed) pane.append(el('div', 'goal-note', `${who}: ${m.content}`));
             } else {
                 renderer.renderTurn(turn.renderable(), false, null);
             }

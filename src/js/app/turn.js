@@ -184,7 +184,6 @@ class Turn {
         }
 
         const processor = new StreamingMessageProcessor();
-        const imageBlocks = [];
 
         for (const msg of this.messages) {
             if (msg.toolCallId) continue;
@@ -211,7 +210,8 @@ class Turn {
                     if (part.type === 'text' && part.text) {
                         processor.addChunk(part.text);
                     } else if (part.type === 'image') {
-                        imageBlocks.push(new Block({ type: 'image', content: '', metadata: { imageData: part.imageData, mimeType: part.mimeType } }));
+                        // In order, right after the tool call that produced it, as when streamed.
+                        processor.handleToolEvent({ type: 'image_content', data: { imageData: part.imageData, mimeType: part.mimeType } });
                     }
                 });
             }
@@ -267,7 +267,7 @@ class Turn {
         }
 
         processor.finalize();
-        const blocks = [...(processor.getBlocks() || []), ...imageBlocks];
+        const blocks = processor.getBlocks() || [];
         const primary = primaryMessage || this.messages[0];
 
         // Collect debug data from all messages in this turn

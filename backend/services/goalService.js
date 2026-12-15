@@ -5,6 +5,7 @@
 const crypto = require('crypto');
 const { log } = require('../utils/logger');
 const { startDetachedResponse } = require('./detachedResponse');
+const { flagSteerBreak, takeLoop } = require('./chatStreamService');
 const { saveMessage } = require('./messageRepository');
 const { getTurnInfo } = require('./turnService');
 const { getCurrentSettings } = require('./settingsService');
@@ -46,9 +47,13 @@ const DEFAULTS = {
     retries: 5,         // provider unreachable
     retryDelaySec: 30,
     silenceMinutes: 10, // give up on a model that sends nothing for this long
+    loopToolRepeats: 10, // same tool calls with the same results this many times through
+    loopTextRepeats: 10, // same block of text this many times in a row
+    maxLoopedLaps: 5,    // laps in a row that end in a loop
+    nudge: 'You are repeating yourself: {what} has happened {count} times in a row. Stop doing that. Say in one line what is blocking you, then try a different approach or move to another task.',
     effort: 'default',
 };
-const LIMITS = ['maxLaps', 'noChangeLaps', 'maxErrors', 'retries', 'retryDelaySec'];
+const LIMITS = ['maxLaps', 'noChangeLaps', 'maxErrors', 'retries', 'retryDelaySec', 'loopToolRepeats', 'loopTextRepeats', 'maxLoopedLaps'];
 
 const MAX_TIMER_MS = 2147483000;
 
@@ -59,7 +64,7 @@ const now = () => new Date().toISOString();
 
 function cleanConfig(input, base = DEFAULTS) {
     const config = { ...base };
-    for (const key of ['goal', 'guidelines', 'eachLap', 'effort']) {
+    for (const key of ['goal', 'guidelines', 'eachLap', 'nudge', 'effort']) {
         if (typeof input?.[key] === 'string') config[key] = input[key];
     }
     if (typeof input?.freshChat === 'boolean') config.freshChat = input.freshChat;
@@ -119,7 +124,8 @@ function composePrompt(config) {
 function readGoal(id) {
     const row = db().prepare('SELECT * FROM goals WHERE id = ?').get(id);
     if (!row) return null;
-    return { ...row, config: JSON.parse(row.config), queued: JSON.parse(row.queued) };
+    // Goals made before a setting existed get its default.
+    return { ...row, config: { ...DEFAULTS, ...JSON.parse(row.config) }, queued: JSON.parse(row.queued) };
 }
 
 function updateGoal(id, fields) {
@@ -194,15 +200,50 @@ function editGoal(id, input) {
     const config = cleanConfig(input, goal.config);
     if (!composePrompt(config)) throw new Error('The prompt is empty.');
     updateGoal(id, { config: JSON.stringify(config) });
+    // A reply in progress picks these up with its next request.
+    const settings = running.get(id)?.response?.settings;
+    if (settings) {
+        settings.effort = config.effort;
+        settings.silence_ms = config.silenceMinutes * 60000;
+        settings.loop_detect = { tool_repeats: config.loopToolRepeats, text_repeats: config.loopTextRepeats };
+    }
     return getGoal(id);
 }
 
-function queueMessage(id, text) {
+// A message either joins the running lap at its next tool boundary, as steering does in
+// chat (`now`), or waits to go ahead of the next lap's prompt.
+function queueMessage(id, text, now = false) {
     const goal = readGoal(id);
     if (!goal) throw new Error('Goal not found.');
     if (!text?.trim()) throw new Error('The message is empty.');
-    updateGoal(id, { queued: JSON.stringify([...goal.queued, text]) });
+    const control = running.get(id);
+    updateGoal(id, { queued: JSON.stringify([...goal.queued, now && control ? { text, now: true } : text]) });
+    if (now && control?.response) flagSteerBreak(control.requestId);
     return getGoal(id);
+}
+
+const textOf = (entry) => (typeof entry === 'string' ? entry : entry.text);
+
+// Says so in the lap and saves the nudge as the next request of the running lap.
+async function saveNudge(goal, number, parentTurnId, found) {
+    const text = (readGoal(goal.id)?.config.nudge ?? goal.config.nudge).replaceAll('{what}', found.what).replaceAll('{count}', String(found.count));
+    const turn = { ...getTurnInfo(parentTurnId), turn_type: 'request' };
+    await saveMessage(goal.chat_id, { role: 'user', content: text }, turn);
+    const lap = db().prepare('SELECT nudge_turns FROM goal_laps WHERE goal_id = ? AND number = ?').get(goal.id, number);
+    updateLap(goal.id, number, { nudge_turns: JSON.stringify([...JSON.parse(lap.nudge_turns), turn.turn_id]) });
+    return turn.turn_id;
+}
+
+// Takes the messages meant for the running lap off the queue and saves them as its next
+// request. Returns that turn's id, or null when there are none.
+async function saveSteers(goalId, parentTurnId) {
+    const goal = readGoal(goalId);
+    const steers = goal.queued.filter((e) => e.now);
+    if (!steers.length) return null;
+    updateGoal(goalId, { queued: JSON.stringify(goal.queued.filter((e) => !e.now)) });
+    const turn = { ...getTurnInfo(parentTurnId), turn_type: 'request' };
+    for (const { text } of steers) await saveMessage(goal.chat_id, { role: 'user', content: text }, turn);
+    return turn.turn_id;
 }
 
 function start(id) {
@@ -236,6 +277,10 @@ function resume(id) {
 async function stop(id, mode = 'now') {
     const control = running.get(id);
     if (!control) return getGoal(id);
+    if (mode === 'cancel_after_lap') {
+        if (control.stopMode === 'after_lap') control.stopMode = null;
+        return getGoal(id);
+    }
     control.stopMode = mode === 'after_lap' ? 'after_lap' : 'now';
     if (control.stopMode === 'now') {
         control.wake?.();
@@ -365,7 +410,7 @@ async function saveLapRequest(goal, parentTurnId) {
     // Only where a chat begins: the first lap, or every lap in fresh mode.
     const system = parentTurnId ? null : systemPrompt(projectService.getProjectPathForChat(goal.chat_id));
     if (system) await saveMessage(goal.chat_id, { role: 'system', content: system }, turn);
-    for (const text of [...goal.queued, composePrompt(goal.config)]) {
+    for (const text of [...goal.queued.map(textOf), composePrompt(goal.config)]) {
         await saveMessage(goal.chat_id, { role: 'user', content: text }, turn);
     }
     // Messages typed while this ran stay queued for the next lap.
@@ -396,6 +441,7 @@ async function loop(id, control) {
     let retries = 0;
     let retryTurnId = null;
     let overflow = null;     // set when a lap was rejected for being too large
+    let loopedLaps = 0;      // laps in a row that ended in a loop
     let compactFails = 0;
 
     while (true) {
@@ -440,21 +486,49 @@ async function loop(id, control) {
         db().prepare('INSERT INTO goal_laps (goal_id, number, request_turn_id, status, after_message_id, started_at) VALUES (?, ?, ?, ?, ?, ?)')
             .run(id, number, requestTurnId, 'running', afterMessageId, now());
 
-        control.requestId = `goal_${crypto.randomUUID()}`;
-        control.response = startDetachedResponse({
-            chat_id: goal.chat_id,
-            turn_id: requestTurnId,
-            // Limits history to this lap's lineage, which in fresh mode is the lap alone.
-            history_anchor_turn_id: requestTurnId,
-            request_id: control.requestId,
-            enabled_tools: loadEnabledTools(),
-            effort: goal.config.effort,
-            silence_ms: goal.config.silenceMinutes * 60000,
-            require_finish: true,
-        });
-        const { turnId, errorState } = await control.response.done;
-        control.response = null;
-        control.requestId = null;
+        let askTurnId = requestTurnId;
+        let turnId;
+        let errorState;
+        let loopedAt = null;   // what the lap was stuck on, if it had to be ended for it
+        let nudged = false;
+        while (true) {
+            // Settings as they are now, since each ask in a lap can come after an edit.
+            const current = readGoal(id)?.config || goal.config;
+            control.requestId = `goal_${crypto.randomUUID()}`;
+            control.response = startDetachedResponse({
+                chat_id: goal.chat_id,
+                turn_id: askTurnId,
+                // Limits history to this lap's lineage, which in fresh mode is the lap alone.
+                history_anchor_turn_id: askTurnId,
+                request_id: control.requestId,
+                enabled_tools: loadEnabledTools(),
+                effort: current.effort,
+                silence_ms: current.silenceMinutes * 60000,
+                require_finish: true,
+                loop_detect: { tool_repeats: current.loopToolRepeats, text_repeats: current.loopTextRepeats },
+            });
+            const askId = control.requestId;
+            ({ turnId, errorState } = await control.response.done);
+            control.response = null;
+            control.requestId = null;
+
+            // Stuck: say so once; if it happens again, the lap is over.
+            const found = takeLoop(askId);
+            if (found && control.stopMode !== 'now') {
+                if (errorState === 'user_stopped') errorState = null; // that was the loop cut-off, not the user
+                if (nudged) { loopedAt = found; break; }
+                nudged = true;
+                askTurnId = await saveNudge(goal, number, turnId, found);
+                continue;
+            }
+
+            // Anything sent to this lap is answered before it ends.
+            const steerTurnId = !errorState && control.stopMode !== 'now' ? await saveSteers(id, turnId) : null;
+            if (!steerTurnId) break;
+            askTurnId = steerTurnId;
+        }
+        // Whatever could not be delivered waits for the next lap.
+        updateGoal(id, { queued: JSON.stringify(readGoal(id).queued.map(textOf)) });
 
         const after = before && await snapshot();
         const filesChanged = after
@@ -465,8 +539,8 @@ async function loop(id, control) {
             before_commit: before,
             after_commit: after,
             response_turn_id: turnId,
-            status: errorState === 'user_stopped' ? 'stopped' : errorState ? 'error' : 'done',
-            error: failure || errorState,
+            status: loopedAt ? 'looped' : errorState === 'user_stopped' ? 'stopped' : errorState ? 'error' : 'done',
+            error: loopedAt ? `Stuck on ${loopedAt.what}` : failure || errorState,
             files_changed: filesChanged,
             title: lapTitle(goal.chat_id, turnId),
             ended_at: now(),
@@ -476,7 +550,9 @@ async function loop(id, control) {
         // Limits may have been edited during the lap.
         const { config } = readGoal(id);
 
-        if (errorState === 'user_stopped' || control.stopMode) return { status: 'stopped', reason: 'Stopped by user.' };
+        if (errorState === 'user_stopped' || control.stopMode) {
+            return { status: 'stopped', reason: control.stopMode === 'after_lap' ? 'Stopped after the lap, as asked.' : 'Stopped by user.' };
+        }
 
         if (errorState === 'connection_error') {
             if (config.retries && retries >= config.retries) {
@@ -487,13 +563,14 @@ async function loop(id, control) {
             // Looks across turns: a mid-lap compaction moves the response to a new one.
             const worked = db().prepare("SELECT 1 FROM messages WHERE chat_id = ? AND id > ? AND role = 'tool' LIMIT 1")
                 .get(goal.chat_id, lastRequestRow);
-            if (!worked) retryTurnId = requestTurnId;
+            if (!worked) retryTurnId = askTurnId;
             await pause(control, config.retryDelaySec * 1000);
             if (control.stopMode) return { status: 'stopped', reason: 'Stopped by user.' };
             continue;
         }
         retries = 0;
         laps++;
+        loopedLaps = loopedAt ? loopedLaps + 1 : 0;
         errors = errorState ? errors + 1 : 0;
         if (failure && isContextOverflow(failure) && !config.freshChat) {
             const row = db().prepare('SELECT parent_turn_id FROM messages WHERE chat_id = ? AND turn_id = ? LIMIT 1')
@@ -503,6 +580,9 @@ async function loop(id, control) {
         unchanged = filesChanged === 0 ? unchanged + 1 : 0;
 
         if (config.maxErrors && errors >= config.maxErrors) return { status: 'paused', reason: `${errors} errors in a row.` };
+        if (config.maxLoopedLaps && loopedLaps >= config.maxLoopedLaps) {
+            return { status: 'paused', reason: `${loopedLaps} laps in a row ended stuck in a loop.` };
+        }
         if (config.noChangeLaps && unchanged >= config.noChangeLaps) {
             return { status: 'finished', reason: `No files changed for ${unchanged} laps.` };
         }
